@@ -4,9 +4,12 @@ import {
   createRecurringTransactionSchema,
   updateRecurringTransactionSchema,
 } from '@homemoney/shared';
-import { getRequestUserId } from '../lib/auth.js';
+import { getRequestUserId, requireAuth } from '../lib/auth.js';
+import { validateResourceOwnership } from '../lib/ownership.js';
 
 export const recurringRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook('preHandler', requireAuth);
+
   // List all recurring transactions with summary metrics
   app.get('/', async (request) => {
     const userId = await getRequestUserId(request);
@@ -80,6 +83,14 @@ export const recurringRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const data = parseResult.data;
+    const ownershipError = await validateResourceOwnership({
+      userId,
+      accountId: data.accountId,
+      categoryId: data.categoryId,
+    });
+    if (ownershipError) {
+      return reply.status(403).send({ error: ownershipError });
+    }
 
     const created = await prisma.recurringTransaction.create({
       data: {
@@ -126,6 +137,14 @@ export const recurringRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const data = parseResult.data;
+    const ownershipError = await validateResourceOwnership({
+      userId,
+      accountId: data.accountId,
+      categoryId: data.categoryId,
+    });
+    if (ownershipError) {
+      return reply.status(403).send({ error: ownershipError });
+    }
 
     const updated = await prisma.recurringTransaction.update({
       where: { id },

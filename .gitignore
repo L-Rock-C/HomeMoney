@@ -22,6 +22,7 @@ out/
 *.sqlite
 *.sqlite-journal
 prisma/dev.db
+data/sqlite_export.json
 
 # Logs
 npm-debug.log*

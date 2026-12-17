@@ -1,9 +1,11 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import { createPaymentMethodSchema, updatePaymentMethodSchema } from '@homemoney/shared';
-import { getRequestUserId } from '../lib/auth.js';
+import { getRequestUserId, requireAuth } from '../lib/auth.js';
 
 export const paymentMethodsRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook('preHandler', requireAuth);
+
   // List payment methods
   app.get('/', async (request) => {
     const userId = await getRequestUserId(request);

@@ -1,14 +1,10 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
-import { getRequestUserId } from '../lib/auth.js';
+import { getAuthUser, requireAuth } from '../lib/auth.js';
+import { validateResourceOwnership } from '../lib/ownership.js';
 
 export const invitesRoutes: FastifyPluginAsync = async (app) => {
-  // Helper to extract authenticated user
-  async function getAuthUser(request: any) {
-    const userId = await getRequestUserId(request);
-    if (!userId) return null;
-    return await prisma.user.findUnique({ where: { id: userId } });
-  }
+  app.addHook('preHandler', requireAuth);
 
   // List invites for current user
   app.get('/', async (request, reply) => {
@@ -76,6 +72,13 @@ export const invitesRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(400).send({ error: 'Você não pode enviar um convite para si mesmo.' });
     }
 
+    if (personId) {
+      const ownershipError = await validateResourceOwnership({ userId: user.id, personId });
+      if (ownershipError) {
+        return reply.status(403).send({ error: ownershipError });
+      }
+    }
+
     const targetUser = await prisma.user.findUnique({ where: { email: cleanEmail } });
 
     // Check if pending invite already exists
@@ -127,6 +130,17 @@ export const invitesRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(404).send({ error: 'Convite não encontrado.' });
     }
 
+    const isIntendedReceiver =
+      invite.receiverId === user.id ||
+      invite.receiverEmail.toLowerCase().trim() === user.email.toLowerCase().trim();
+    if (!isIntendedReceiver) {
+      return reply.status(403).send({ error: 'Você não tem permissão para aceitar este convite.' });
+    }
+
+    if (invite.status !== 'PENDING') {
+      return reply.status(400).send({ error: `Este convite já foi processado (${invite.status}).` });
+    }
+
     const updated = await prisma.contactInvite.update({
       where: { id },
       data: {
@@ -170,10 +184,27 @@ export const invitesRoutes: FastifyPluginAsync = async (app) => {
 
   // Reject invite
   app.post('/:id/reject', async (request, reply) => {
+    const user = await getAuthUser(request);
+    if (!user) {
+      return reply.status(401).send({ error: 'Usuário não autenticado.' });
+    }
+
     const { id } = request.params as { id: string };
     const invite = await prisma.contactInvite.findUnique({ where: { id } });
     if (!invite) {
       return reply.status(404).send({ error: 'Convite não encontrado.' });
+    }
+
+    const isReceiver =
+      invite.receiverId === user.id ||
+      invite.receiverEmail.toLowerCase().trim() === user.email.toLowerCase().trim();
+    const isSender = invite.senderId === user.id;
+    if (!isReceiver && !isSender) {
+      return reply.status(403).send({ error: 'Você não tem permissão para recusar este convite.' });
+    }
+
+    if (invite.status !== 'PENDING') {
+      return reply.status(400).send({ error: `Este convite já foi processado (${invite.status}).` });
     }
 
     const updated = await prisma.contactInvite.update({

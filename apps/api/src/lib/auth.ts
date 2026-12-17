@@ -1,6 +1,20 @@
 import crypto from 'crypto';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { prisma } from './prisma.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'homemoney-super-secret-jwt-key-2026';
+const DEFAULT_DEV_JWT_SECRET = 'homemoney-super-secret-jwt-key-2026';
+
+function resolveJwtSecret(): string {
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0) {
+    return process.env.JWT_SECRET.trim();
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET é obrigatório em ambiente de produção.');
+  }
+  return DEFAULT_DEV_JWT_SECRET;
+}
+
+const JWT_SECRET = resolveJwtSecret();
 
 /**
  * Hash password using PBKDF2 with 10,000 iterations and 16-byte salt
@@ -77,6 +91,11 @@ export function verifyToken(token: string): Record<string, any> | null {
     if (parts.length !== 3) return null;
 
     const [encodedHeader, encodedPayload, signature] = parts;
+    const header = JSON.parse(base64UrlDecode(encodedHeader));
+    if (!header || header.alg !== 'HS256' || header.typ !== 'JWT') {
+      return null;
+    }
+
     const data = `${encodedHeader}.${encodedPayload}`;
 
     const expectedSignature = crypto
@@ -87,7 +106,9 @@ export function verifyToken(token: string): Record<string, any> | null {
       .replace(/\+/g, '-')
       .replace(/\//g, '_');
 
-    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature))) {
+    const sigBuf = Buffer.from(signature);
+    const expectedBuf = Buffer.from(expectedSignature);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
       return null;
     }
 
@@ -103,18 +124,41 @@ export function verifyToken(token: string): Record<string, any> | null {
   }
 }
 
-import { prisma } from './prisma.js';
-
 /**
  * Extract authenticated user ID from Authorization header
  */
-export async function getRequestUserId(request: any): Promise<string> {
+export async function getRequestUserId(request: FastifyRequest): Promise<string> {
+  const cached = (request as FastifyRequest & { userId?: string }).userId;
+  if (cached) return cached;
+
   const authHeader = request.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.replace('Bearer ', '').trim();
     const payload = verifyToken(token);
-    if (payload?.id) return payload.id;
+    if (payload?.id && typeof payload.id === 'string') {
+      return payload.id;
+    }
   }
   return '';
+}
+
+/**
+ * Fastify preHandler hook that enforces valid JWT authentication on private routes
+ */
+export async function requireAuth(request: FastifyRequest, reply: FastifyReply) {
+  const userId = await getRequestUserId(request);
+  if (!userId) {
+    return reply.status(401).send({ error: 'Não autorizado. Sessão expirada ou token inválido.' });
+  }
+  (request as FastifyRequest & { userId?: string }).userId = userId;
+}
+
+/**
+ * Fetch the authenticated User record from the database
+ */
+export async function getAuthUser(request: FastifyRequest) {
+  const userId = await getRequestUserId(request);
+  if (!userId) return null;
+  return prisma.user.findUnique({ where: { id: userId } });
 }
 

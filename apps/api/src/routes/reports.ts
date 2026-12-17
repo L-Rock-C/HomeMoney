@@ -1,8 +1,10 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
-import { getRequestUserId } from '../lib/auth.js';
+import { getRequestUserId, requireAuth } from '../lib/auth.js';
 
 export const reportsRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook('preHandler', requireAuth);
+
   // Monthly Balance (Balanço Mensal)
   app.get('/monthly', async (request) => {
     const userId = await getRequestUserId(request);

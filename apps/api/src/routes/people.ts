@@ -1,9 +1,12 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import { createPersonSchema, updatePersonSchema, settleDebtSchema } from '@homemoney/shared';
-import { getRequestUserId } from '../lib/auth.js';
+import { getRequestUserId, requireAuth } from '../lib/auth.js';
+import { validateResourceOwnership } from '../lib/ownership.js';
 
 export const peopleRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook('preHandler', requireAuth);
+
   // List people with calculated balances for current user
   app.get('/', async (request) => {
     const userId = await getRequestUserId(request);
@@ -234,8 +237,13 @@ export const peopleRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const { accountId, amount, date, description } = parseResult.data;
+    const ownershipError = await validateResourceOwnership({ userId, accountId });
+    if (ownershipError) {
+      return reply.status(403).send({ error: ownershipError });
+    }
+
     const body = request.body as any;
-    const specificTransactionIds: string[] = body.transactionIds || [];
+    const specificTransactionIds: string[] = Array.isArray(body?.transactionIds) ? body.transactionIds : [];
 
     let settlementCategory = await prisma.category.findFirst({
       where: { name: 'Acerto de Contas', userId },
@@ -249,7 +257,7 @@ export const peopleRoutes: FastifyPluginAsync = async (app) => {
     // 1. Mark corresponding pending transactions as paid!
     if (specificTransactionIds.length > 0) {
       await prisma.transaction.updateMany({
-        where: { id: { in: specificTransactionIds }, userId },
+        where: { id: { in: specificTransactionIds }, personId: id, userId },
         data: { paid: true },
       });
     } else {

@@ -1,14 +1,10 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
-import { getRequestUserId } from '../lib/auth.js';
+import { getAuthUser, requireAuth } from '../lib/auth.js';
+import { validateResourceOwnership } from '../lib/ownership.js';
 
 export const transfersRoutes: FastifyPluginAsync = async (app) => {
-  // Helper to extract authenticated user
-  async function getAuthUser(request: any) {
-    const userId = await getRequestUserId(request);
-    if (!userId) return null;
-    return await prisma.user.findUnique({ where: { id: userId } });
-  }
+  app.addHook('preHandler', requireAuth);
 
   // List pending transfer/reimbursement notifications received by the current user
   app.get('/pending', async (request, reply) => {
@@ -111,6 +107,13 @@ export const transfersRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(400).send({ error: `Esta transferência já foi respondida (${notification.status}).` });
     }
 
+    if (action === 'ACCEPT' && accountId) {
+      const ownershipError = await validateResourceOwnership({ userId: user.id, accountId });
+      if (ownershipError) {
+        return reply.status(403).send({ error: ownershipError });
+      }
+    }
+
     // Atualiza status da notificação
     const updated = await prisma.transferNotification.update({
       where: { id },
@@ -189,6 +192,10 @@ export const transfersRoutes: FastifyPluginAsync = async (app) => {
 
   // Rota de Simulação (apenas para testes / desenvolvimento)
   app.post('/simulate', async (request, reply) => {
+    if (process.env.NODE_ENV === 'production') {
+      return reply.status(403).send({ error: 'Rota de simulação desabilitada em produção.' });
+    }
+
     const user = await getAuthUser(request);
     if (!user) {
       return reply.status(401).send({ error: 'Usuário não autenticado.' });

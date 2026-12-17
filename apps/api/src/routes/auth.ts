@@ -4,8 +4,9 @@ import { hashPassword, verifyPassword, createToken, verifyToken } from '../lib/a
 import { loginSchema, registerSchema, updateProfileSchema } from '@homemoney/shared';
 
 export const authRoutes: FastifyPluginAsync = async (app) => {
-  // Ensure default Lucas user exists on initial launch
-  async function ensureDefaultLucasUser() {
+  // Ensure default development user exists only outside production
+  async function ensureDefaultDevUser() {
+    if (process.env.NODE_ENV === 'production') return;
     const count = await prisma.user.count();
     if (count === 0) {
       await prisma.user.create({
@@ -17,7 +18,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       });
     }
   }
-  await ensureDefaultLucasUser();
+  await ensureDefaultDevUser();
 
   // Register (Rate limit: 10 req/min)
   app.post(

@@ -1,10 +1,13 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
-import { createTransactionSchema } from '@homemoney/shared';
+import { createTransactionSchema, updateTransactionSchema } from '@homemoney/shared';
 import { randomUUID } from 'crypto';
-import { getRequestUserId } from '../lib/auth.js';
+import { getRequestUserId, requireAuth } from '../lib/auth.js';
+import { validateResourceOwnership } from '../lib/ownership.js';
 
 export const transactionsRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook('preHandler', requireAuth);
+
   // List transactions with filtering
   app.get('/', async (request) => {
     const userId = await getRequestUserId(request);
@@ -66,6 +69,16 @@ export const transactionsRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const data = parseResult.data;
+    const ownershipError = await validateResourceOwnership({
+      userId,
+      accountId: data.accountId,
+      categoryId: data.categoryId,
+      personId: data.personId,
+    });
+    if (ownershipError) {
+      return reply.status(403).send({ error: ownershipError });
+    }
+
     const installments = data.totalInstallments || 1;
     const pDate = new Date(data.purchaseDate + 'T12:00:00Z');
     const baseDueDate = new Date(data.dueDate + 'T12:00:00Z');
@@ -188,16 +201,31 @@ export const transactionsRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(404).send({ error: 'Transação não encontrada' });
     }
 
-    const body = request.body as any;
+    const parseResult = updateTransactionSchema.safeParse(request.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({ error: parseResult.error.format() });
+    }
+
+    const body = parseResult.data;
+    const ownershipError = await validateResourceOwnership({
+      userId,
+      accountId: body.accountId,
+      categoryId: body.categoryId,
+      personId: body.personId,
+    });
+    if (ownershipError) {
+      return reply.status(403).send({ error: ownershipError });
+    }
+
     const scope = body.scope || query.scope || 'SINGLE';
 
-    const data: any = {};
+    const data: Record<string, unknown> = {};
     if (body.description !== undefined) data.description = body.description;
-    if (body.amount !== undefined) data.amount = Number(body.amount);
+    if (body.amount !== undefined) data.amount = body.amount;
     if (body.type !== undefined) data.type = body.type;
     if (body.purchaseDate !== undefined) data.purchaseDate = new Date(body.purchaseDate + 'T12:00:00Z');
     if (body.dueDate !== undefined) data.dueDate = new Date(body.dueDate + 'T12:00:00Z');
-    if (body.paid !== undefined) data.paid = Boolean(body.paid);
+    if (body.paid !== undefined) data.paid = body.paid;
     if (body.paymentMethod !== undefined) data.paymentMethod = body.paymentMethod;
     if (body.notes !== undefined) data.notes = body.notes;
     if (body.accountId !== undefined) data.accountId = body.accountId;

@@ -1,9 +1,11 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import { createAccountSchema, updateAccountSchema } from '@homemoney/shared';
-import { getRequestUserId } from '../lib/auth.js';
+import { getRequestUserId, requireAuth } from '../lib/auth.js';
 
 export const accountsRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook('preHandler', requireAuth);
+
   // List accounts/wallets with calculated balance
   app.get('/', async (request) => {
     const userId = await getRequestUserId(request);
