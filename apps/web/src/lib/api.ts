@@ -8,6 +8,8 @@ import {
   MONTH_NAMES_FULL,
   formatMonthYearLabel,
   getAdjacentMonthKey,
+  formatBRL,
+  parseBRLAmount,
   type InstallmentScope,
 } from '@homemoney/shared';
 
@@ -21,36 +23,31 @@ export {
   MONTH_NAMES_FULL,
   formatMonthYearLabel,
   getAdjacentMonthKey,
+  formatBRL,
+  parseBRLAmount,
   type InstallmentScope,
 };
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3333';
 
-// ==========================================
-// Offline Resilience / Fallback Storage
-// ==========================================
+const OFFLINE_CACHE_PREFIXES = [
+  'homemoney_offline_accounts',
+  'homemoney_offline_categories',
+  'homemoney_offline_people',
+  'homemoney_offline_payment_methods',
+];
 
-function getLocalFallback<T>(key: string): T | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function setLocalFallback(key: string, data: any) {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(key, JSON.stringify(data));
-  } catch {
-    // Ignore storage quota errors
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
   }
 }
 
 // ==========================================
-// Authentication
+// Authentication & Scoped Offline Storage
 // ==========================================
 
 export function getAuthToken(): string | null {
@@ -64,17 +61,19 @@ export function setAuthToken(token: string) {
   }
 }
 
-export function clearAuthToken() {
-  if (typeof window !== 'undefined') {
-    localStorage.removeItem('homemoney_token');
-    localStorage.removeItem('homemoney_user');
-  }
-}
-
 export function getStoredUser(): any | null {
   if (typeof window === 'undefined') return null;
-  const user = localStorage.getItem('homemoney_user');
-  return user ? JSON.parse(user) : null;
+  try {
+    const raw = localStorage.getItem('homemoney_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    try {
+      localStorage.removeItem('homemoney_user');
+    } catch {}
+    return null;
+  }
 }
 
 export function setStoredUser(user: any) {
@@ -83,41 +82,168 @@ export function setStoredUser(user: any) {
   }
 }
 
-function getAuthHeaders(): HeadersInit {
-  const token = getAuthToken();
-  return {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
+function getScopedOfflineKey(baseKey: string): string | null {
+  const uid = getStoredUser()?.id;
+  if (!uid) return null;
+  return `${baseKey}_${uid}`;
 }
 
-export async function loginUser(data: { identifier: string; password: string }) {
-  const res = await fetch(`${API_BASE}/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao realizar login');
+function getLocalFallback<T>(baseKey: string): T | null {
+  if (typeof window === 'undefined') return null;
+  const scopedKey = getScopedOfflineKey(baseKey);
+  if (!scopedKey) return null;
+  try {
+    const raw = localStorage.getItem(scopedKey);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
   }
-  const result = await res.json();
+}
+
+function setLocalFallback(baseKey: string, data: unknown) {
+  if (typeof window === 'undefined') return;
+  const scopedKey = getScopedOfflineKey(baseKey);
+  if (!scopedKey) return;
+  try {
+    localStorage.setItem(scopedKey, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearOfflineCaches(userId?: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    const uid = userId || getStoredUser()?.id;
+    for (const prefix of OFFLINE_CACHE_PREFIXES) {
+      localStorage.removeItem(prefix); // Legacy unscoped key
+      if (uid) localStorage.removeItem(`${prefix}_${uid}`);
+    }
+    localStorage.removeItem('homemoney_app_cache_v1');
+    if (uid) localStorage.removeItem(`homemoney_app_cache_v2_${uid}`);
+  } catch {}
+}
+
+export function clearAuthToken() {
+  if (typeof window !== 'undefined') {
+    const uid = getStoredUser()?.id;
+    clearOfflineCaches(uid);
+    localStorage.removeItem('homemoney_token');
+    localStorage.removeItem('homemoney_user');
+  }
+}
+
+// ==========================================
+// Centralized HTTP Client
+// ==========================================
+
+interface ApiRequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  fallbackError: string;
+  skipAuth?: boolean;
+  signal?: AbortSignal;
+  expectEmpty?: boolean;
+}
+
+function extractErrorMessage(errBody: unknown, fallback: string): string {
+  if (!errBody || typeof errBody !== 'object') return fallback;
+  const record = errBody as Record<string, unknown>;
+  if (typeof record.error === 'string' && record.error.trim()) return record.error;
+  if (record.error && typeof record.error === 'object') {
+    const nested = record.error as Record<string, unknown>;
+    if (typeof nested.message === 'string' && nested.message.trim()) return nested.message;
+  }
+  if (typeof record.message === 'string' && record.message.trim()) return record.message;
+  return fallback;
+}
+
+async function apiRequest<T = any>(path: string, options: ApiRequestOptions): Promise<T> {
+  const { method = 'GET', body, fallbackError, skipAuth = false, signal, expectEmpty = false } = options;
+
+  const headers: Record<string, string> = {};
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (!skipAuth) {
+    const token = getAuthToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    cache: 'no-store',
+    signal,
+  });
+
+  if (res.status === 401 && !skipAuth) {
+    clearAuthToken();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('homemoney:unauthorized'));
+    }
+    const errBody = await res.json().catch(() => ({}));
+    throw new ApiError(401, extractErrorMessage(errBody, 'Sessão expirada. Faça login novamente.'));
+  }
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, extractErrorMessage(errBody, fallbackError));
+  }
+
+  if (expectEmpty || res.status === 204) {
+    return true as unknown as T;
+  }
+
+  return res.json() as Promise<T>;
+}
+
+async function apiGetWithOfflineFallback<T>(
+  path: string,
+  cacheKey: string,
+  fallbackError: string,
+  shouldCache = true
+): Promise<T> {
+  try {
+    const data = await apiRequest<T>(path, { fallbackError });
+    if (shouldCache) setLocalFallback(cacheKey, data);
+    return data;
+  } catch (err) {
+    // Never return stale cache on auth failures or aborts
+    if (err instanceof ApiError && err.status === 401) throw err;
+    if ((err as Error)?.name === 'AbortError') throw err;
+    if (shouldCache) {
+      const fallback = getLocalFallback<T>(cacheKey);
+      if (fallback) return fallback;
+    }
+    throw err;
+  }
+}
+
+// ==========================================
+// Auth Endpoints
+// ==========================================
+
+export async function loginUser(data: { identifier: string; password: string }) {
+  const result = await apiRequest<{ token: string; user: any }>('/auth/login', {
+    method: 'POST',
+    body: data,
+    skipAuth: true,
+    fallbackError: 'Falha ao realizar login',
+  });
   setAuthToken(result.token);
   setStoredUser(result.user);
   return result;
 }
 
 export async function registerUser(data: { name: string; email: string; password: string }) {
-  const res = await fetch(`${API_BASE}/auth/register`, {
+  const result = await apiRequest<{ token: string; user: any }>('/auth/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+    body: data,
+    skipAuth: true,
+    fallbackError: 'Falha ao cadastrar usuário',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao cadastrar usuário');
-  }
-  const result = await res.json();
   setAuthToken(result.token);
   setStoredUser(result.user);
   return result;
@@ -126,40 +252,38 @@ export async function registerUser(data: { name: string; email: string; password
 export async function fetchCurrentUser() {
   const token = getAuthToken();
   if (!token) return null;
-  const res = await fetch(`${API_BASE}/auth/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: 'no-store',
-  });
-  if (!res.ok) {
-    clearAuthToken();
-    return null;
+  try {
+    const data = await apiRequest<{ user: any }>('/auth/me', {
+      fallbackError: 'Sessão inválida',
+    });
+    setStoredUser(data.user);
+    return data.user;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+      clearAuthToken();
+      return null;
+    }
+    throw err;
   }
-  const data = await res.json();
-  setStoredUser(data.user);
-  return data.user;
 }
 
 // ==========================================
 // Reports
 // ==========================================
 
-export async function fetchMonthlyReports() {
-  const res = await fetch(`${API_BASE}/reports/monthly`, {
-    headers: getAuthHeaders(),
-    cache: 'no-store',
+export async function fetchMonthlyReports(signal?: AbortSignal) {
+  return apiRequest('/reports/monthly', {
+    fallbackError: 'Falha ao buscar relatório mensal',
+    signal,
   });
-  if (!res.ok) throw new Error('Falha ao buscar relatório mensal');
-  return res.json();
 }
 
-export async function fetchCategoryReports(month?: string) {
-  const url = month ? `${API_BASE}/reports/by-category?month=${month}` : `${API_BASE}/reports/by-category`;
-  const res = await fetch(url, {
-    headers: getAuthHeaders(),
-    cache: 'no-store',
+export async function fetchCategoryReports(month?: string, signal?: AbortSignal) {
+  const path = month ? `/reports/by-category?month=${encodeURIComponent(month)}` : '/reports/by-category';
+  return apiRequest(path, {
+    fallbackError: 'Falha ao buscar despesas por categoria',
+    signal,
   });
-  if (!res.ok) throw new Error('Falha ao buscar despesas por categoria');
-  return res.json();
 }
 
 // ==========================================
@@ -167,20 +291,11 @@ export async function fetchCategoryReports(month?: string) {
 // ==========================================
 
 export async function fetchAccounts() {
-  try {
-    const res = await fetch(`${API_BASE}/accounts`, {
-      headers: getAuthHeaders(),
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error('Falha ao buscar contas/carteiras');
-    const data = await res.json();
-    setLocalFallback('homemoney_offline_accounts', data);
-    return data;
-  } catch (err) {
-    const fallback = getLocalFallback<any[]>('homemoney_offline_accounts');
-    if (fallback) return fallback;
-    throw err;
-  }
+  return apiGetWithOfflineFallback<any[]>(
+    '/accounts',
+    'homemoney_offline_accounts',
+    'Falha ao buscar contas/carteiras'
+  );
 }
 
 export function formatDueDateWithDay(baseDateStr: string, dueDay: number): string {
@@ -191,7 +306,7 @@ export function formatDueDateWithDay(baseDateStr: string, dueDay: number): strin
   const month = parseInt(parts[1], 10);
   if (isNaN(year) || isNaN(month)) return baseDateStr;
 
-  const maxDay = new Date(year, month, 0).getDate();
+  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const day = Math.min(Math.max(1, dueDay), maxDay);
 
   const paddedMonth = String(month).padStart(2, '0');
@@ -206,41 +321,27 @@ export async function createAccount(data: {
   initialBalance?: number;
   dueDay?: number | null;
 }) {
-  const res = await fetch(`${API_BASE}/accounts`, {
+  return apiRequest('/accounts', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao criar carteira/poupança',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao criar carteira/poupança');
-  }
-  return res.json();
 }
 
 export async function updateAccount(id: string, data: any) {
-  const res = await fetch(`${API_BASE}/accounts/${id}`, {
+  return apiRequest(`/accounts/${id}`, {
     method: 'PATCH',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao atualizar carteira',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao atualizar carteira');
-  }
-  return res.json();
 }
 
 export async function deleteAccount(id: string) {
-  const res = await fetch(`${API_BASE}/accounts/${id}`, {
+  return apiRequest(`/accounts/${id}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
+    fallbackError: 'Falha ao excluir carteira',
+    expectEmpty: true,
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao excluir carteira');
-  }
-  return true;
 }
 
 // ==========================================
@@ -248,61 +349,37 @@ export async function deleteAccount(id: string) {
 // ==========================================
 
 export async function fetchCategories(includeArchived = false) {
-  const url = includeArchived ? `${API_BASE}/categories?includeArchived=true` : `${API_BASE}/categories`;
-  try {
-    const res = await fetch(url, {
-      headers: getAuthHeaders(),
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error('Falha ao buscar categorias');
-    const data = await res.json();
-    if (!includeArchived) {
-      setLocalFallback('homemoney_offline_categories', data);
-    }
-    return data;
-  } catch (err) {
-    const fallback = getLocalFallback<any[]>('homemoney_offline_categories');
-    if (fallback) return fallback;
-    throw err;
-  }
+  const path = includeArchived ? '/categories?includeArchived=true' : '/categories';
+  return apiGetWithOfflineFallback<any[]>(
+    path,
+    'homemoney_offline_categories',
+    'Falha ao buscar categorias',
+    !includeArchived
+  );
 }
 
 export async function createCategory(data: { name: string; icon?: string | null; color?: string | null; isIncome?: boolean }) {
-  const res = await fetch(`${API_BASE}/categories`, {
+  return apiRequest('/categories', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao criar categoria',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao criar categoria');
-  }
-  return res.json();
 }
 
 export async function updateCategory(id: string, data: any) {
-  const res = await fetch(`${API_BASE}/categories/${id}`, {
+  return apiRequest(`/categories/${id}`, {
     method: 'PATCH',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao atualizar categoria',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao atualizar categoria');
-  }
-  return res.json();
 }
 
 export async function deleteCategory(id: string) {
-  const res = await fetch(`${API_BASE}/categories/${id}`, {
+  return apiRequest(`/categories/${id}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
+    fallbackError: 'Falha ao excluir categoria',
+    expectEmpty: true,
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao excluir categoria');
-  }
-  return true;
 }
 
 // ==========================================
@@ -310,70 +387,43 @@ export async function deleteCategory(id: string) {
 // ==========================================
 
 export async function fetchPeople(includeArchived = false) {
-  const url = includeArchived ? `${API_BASE}/people?includeArchived=true` : `${API_BASE}/people`;
-  try {
-    const res = await fetch(url, {
-      headers: getAuthHeaders(),
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error('Falha ao buscar contatos');
-    const data = await res.json();
-    if (!includeArchived) {
-      setLocalFallback('homemoney_offline_people', data);
-    }
-    return data;
-  } catch (err) {
-    const fallback = getLocalFallback<any[]>('homemoney_offline_people');
-    if (fallback) return fallback;
-    throw err;
-  }
+  const path = includeArchived ? '/people?includeArchived=true' : '/people';
+  return apiGetWithOfflineFallback<any[]>(
+    path,
+    'homemoney_offline_people',
+    'Falha ao buscar contatos',
+    !includeArchived
+  );
 }
 
 export async function fetchPersonPendingTransactions(personId: string) {
-  const res = await fetch(`${API_BASE}/people/${personId}/pending-transactions`, {
-    headers: getAuthHeaders(),
-    cache: 'no-store',
+  return apiRequest(`/people/${personId}/pending-transactions`, {
+    fallbackError: 'Falha ao buscar transações pendentes do contato',
   });
-  if (!res.ok) throw new Error('Falha ao buscar transações pendentes do contato');
-  return res.json();
 }
 
 export async function createPerson(data: { name: string; notes?: string | null }) {
-  const res = await fetch(`${API_BASE}/people`, {
+  return apiRequest('/people', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao criar contato',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao criar contato');
-  }
-  return res.json();
 }
 
 export async function updatePerson(id: string, data: any) {
-  const res = await fetch(`${API_BASE}/people/${id}`, {
+  return apiRequest(`/people/${id}`, {
     method: 'PATCH',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao atualizar contato',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao atualizar contato');
-  }
-  return res.json();
 }
 
 export async function deletePerson(id: string) {
-  const res = await fetch(`${API_BASE}/people/${id}`, {
+  return apiRequest(`/people/${id}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
+    fallbackError: 'Falha ao excluir contato',
+    expectEmpty: true,
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao excluir contato');
-  }
-  return true;
 }
 
 // ==========================================
@@ -381,77 +431,56 @@ export async function deletePerson(id: string) {
 // ==========================================
 
 export async function fetchPaymentMethods(includeArchived = false) {
-  const url = includeArchived ? `${API_BASE}/payment-methods?includeArchived=true` : `${API_BASE}/payment-methods`;
-  try {
-    const res = await fetch(url, {
-      headers: getAuthHeaders(),
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error('Falha ao buscar métodos de pagamento');
-    const data = await res.json();
-    if (!includeArchived) {
-      setLocalFallback('homemoney_offline_payment_methods', data);
-    }
-    return data;
-  } catch (err) {
-    const fallback = getLocalFallback<any[]>('homemoney_offline_payment_methods');
-    if (fallback) return fallback;
-    throw err;
-  }
+  const path = includeArchived ? '/payment-methods?includeArchived=true' : '/payment-methods';
+  return apiGetWithOfflineFallback<any[]>(
+    path,
+    'homemoney_offline_payment_methods',
+    'Falha ao buscar métodos de pagamento',
+    !includeArchived
+  );
 }
 
 export async function createPaymentMethod(data: { name: string; icon?: string | null }) {
-  const res = await fetch(`${API_BASE}/payment-methods`, {
+  return apiRequest('/payment-methods', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao criar método de pagamento',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao criar método de pagamento');
-  }
-  return res.json();
 }
 
 export async function updatePaymentMethod(id: string, data: any) {
-  const res = await fetch(`${API_BASE}/payment-methods/${id}`, {
+  return apiRequest(`/payment-methods/${id}`, {
     method: 'PATCH',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao atualizar método de pagamento',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao atualizar método de pagamento');
-  }
-  return res.json();
 }
 
 export async function deletePaymentMethod(id: string) {
-  const res = await fetch(`${API_BASE}/payment-methods/${id}`, {
+  return apiRequest(`/payment-methods/${id}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
+    fallbackError: 'Falha ao excluir método de pagamento',
+    expectEmpty: true,
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao excluir método de pagamento');
-  }
-  return true;
 }
 
 // ==========================================
 // Transactions
 // ==========================================
 
-export async function fetchTransactions(params?: {
-  month?: string;
-  startDate?: string;
-  endDate?: string;
-  type?: string;
-  accountId?: string;
-  categoryId?: string;
-  personId?: string;
-  paid?: boolean;
-}) {
+export async function fetchTransactions(
+  params?: {
+    month?: string;
+    startDate?: string;
+    endDate?: string;
+    type?: string;
+    accountId?: string;
+    categoryId?: string;
+    personId?: string;
+    paid?: boolean;
+  },
+  signal?: AbortSignal
+) {
   const query = new URLSearchParams();
   if (params?.month) query.set('month', params.month);
   if (params?.startDate) query.set('startDate', params.startDate);
@@ -462,68 +491,61 @@ export async function fetchTransactions(params?: {
   if (params?.personId) query.set('personId', params.personId);
   if (params?.paid !== undefined) query.set('paid', String(params.paid));
 
-  const res = await fetch(`${API_BASE}/transactions?${query.toString()}`, {
-    headers: getAuthHeaders(),
-    cache: 'no-store',
+  return apiRequest(`/transactions?${query.toString()}`, {
+    fallbackError: 'Falha ao buscar transações',
+    signal,
   });
-  if (!res.ok) throw new Error('Falha ao buscar transações');
-  return res.json();
 }
 
 export async function createTransaction(data: any) {
-  const res = await fetch(`${API_BASE}/transactions`, {
+  return apiRequest('/transactions', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao criar transação',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error?.message || err.error || 'Falha ao criar transação');
-  }
-  return res.json();
 }
 
 export async function updateTransaction(id: string, data: any, scope?: InstallmentScope) {
-  const url = scope ? `${API_BASE}/transactions/${id}?scope=${scope}` : `${API_BASE}/transactions/${id}`;
-  const res = await fetch(url, {
+  const path = scope ? `/transactions/${id}?scope=${scope}` : `/transactions/${id}`;
+  return apiRequest(path, {
     method: 'PATCH',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ ...data, scope }),
+    body: { ...data, scope },
+    fallbackError: 'Falha ao atualizar transação',
   });
-  if (!res.ok) throw new Error('Falha ao atualizar transação');
-  return res.json();
 }
 
 export async function toggleTransactionPaid(id: string) {
-  const res = await fetch(`${API_BASE}/transactions/${id}/toggle-paid`, {
+  return apiRequest(`/transactions/${id}/toggle-paid`, {
     method: 'PATCH',
-    headers: getAuthHeaders(),
+    fallbackError: 'Falha ao alterar status da transação',
   });
-  if (!res.ok) throw new Error('Falha ao alterar status da transação');
-  return res.json();
 }
 
 export async function deleteTransaction(id: string, scope?: InstallmentScope) {
-  const url = scope ? `${API_BASE}/transactions/${id}?scope=${scope}` : `${API_BASE}/transactions/${id}`;
-  const res = await fetch(url, {
+  const path = scope ? `/transactions/${id}?scope=${scope}` : `/transactions/${id}`;
+  return apiRequest(path, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
+    fallbackError: 'Falha ao excluir transação',
+    expectEmpty: true,
   });
-  if (!res.ok) throw new Error('Falha ao excluir transação');
-  return true;
 }
 
-export async function settleDebt(personId: string, data: { accountId: string; amount: number; date: string; description?: string }) {
-  const res = await fetch(`${API_BASE}/people/${personId}/settle`, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao liquidar acerto');
+export async function settleDebt(
+  personId: string,
+  data: {
+    accountId: string;
+    amount: number;
+    date: string;
+    description?: string;
+    direction?: 'RECEIVE' | 'PAY';
+    transactionIds?: string[];
   }
-  return res.json();
+) {
+  return apiRequest(`/people/${personId}/settle`, {
+    method: 'POST',
+    body: data,
+    fallbackError: 'Falha ao liquidar acerto',
+  });
 }
 
 // ==========================================
@@ -537,80 +559,52 @@ export async function updateUserProfile(data: {
   currentPassword?: string;
   newPassword?: string;
 }) {
-  const res = await fetch(`${API_BASE}/auth/profile`, {
+  const result = await apiRequest<{ token?: string; user?: any }>('/auth/profile', {
     method: 'PATCH',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao atualizar perfil',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao atualizar perfil');
-  }
-  const result = await res.json();
   if (result.token) setAuthToken(result.token);
   if (result.user) setStoredUser(result.user);
   return result;
 }
 
 export async function linkPersonToUser(personId: string, email: string) {
-  const res = await fetch(`${API_BASE}/people/${personId}/link`, {
+  return apiRequest(`/people/${personId}/link`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ email }),
+    body: { email },
+    fallbackError: 'Falha ao vincular usuário',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao vincular usuário');
-  }
-  return res.json();
 }
 
 export async function unlinkPerson(personId: string) {
-  const res = await fetch(`${API_BASE}/people/${personId}/unlink`, {
+  return apiRequest(`/people/${personId}/unlink`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({}),
+    body: {},
+    fallbackError: 'Falha ao desvincular usuário',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao desvincular usuário');
-  }
-  return res.json();
 }
 
 export async function fetchContactInvites() {
-  const res = await fetch(`${API_BASE}/invites`, {
-    headers: getAuthHeaders(),
-    cache: 'no-store',
+  return apiRequest('/invites', {
+    fallbackError: 'Falha ao buscar convites de conexão',
   });
-  if (!res.ok) throw new Error('Falha ao buscar convites de conexão');
-  return res.json();
 }
 
 export async function acceptContactInvite(inviteId: string) {
-  const res = await fetch(`${API_BASE}/invites/${inviteId}/accept`, {
+  return apiRequest(`/invites/${inviteId}/accept`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({}),
+    body: {},
+    fallbackError: 'Falha ao aceitar convite',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao aceitar convite');
-  }
-  return res.json();
 }
 
 export async function rejectContactInvite(inviteId: string) {
-  const res = await fetch(`${API_BASE}/invites/${inviteId}/reject`, {
+  return apiRequest(`/invites/${inviteId}/reject`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({}),
+    body: {},
+    fallbackError: 'Falha ao recusar convite',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao recusar convite');
-  }
-  return res.json();
 }
 
 // ==========================================
@@ -637,37 +631,26 @@ export interface TransferNotificationItem {
 }
 
 export async function fetchPendingTransfers(): Promise<TransferNotificationItem[]> {
-  const res = await fetch(`${API_BASE}/transfers/pending`, {
-    headers: getAuthHeaders(),
-    cache: 'no-store',
+  return apiRequest<TransferNotificationItem[]>('/transfers/pending', {
+    fallbackError: 'Falha ao buscar transferências pendentes',
   });
-  if (!res.ok) throw new Error('Falha ao buscar transferências pendentes');
-  return res.json();
 }
 
 export async function respondToTransfer(
   id: string,
   data: { action: 'ACCEPT' | 'REJECT'; accountId?: string; targetType?: 'INCOME' | 'EXPENSE' }
 ) {
-  const res = await fetch(`${API_BASE}/transfers/${id}/respond`, {
+  return apiRequest(`/transfers/${id}/respond`, {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao responder à transferência',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao responder à transferência');
-  }
-  return res.json();
 }
 
 export async function fetchTransferHistory() {
-  const res = await fetch(`${API_BASE}/transfers/history`, {
-    headers: getAuthHeaders(),
-    cache: 'no-store',
+  return apiRequest('/transfers/history', {
+    fallbackError: 'Falha ao buscar histórico de transferências',
   });
-  if (!res.ok) throw new Error('Falha ao buscar histórico de transferências');
-  return res.json();
 }
 
 export async function simulateTransferNotification(data: {
@@ -676,16 +659,11 @@ export async function simulateTransferNotification(data: {
   description?: string;
   otherEmail?: string;
 }) {
-  const res = await fetch(`${API_BASE}/transfers/simulate`, {
+  return apiRequest('/transfers/simulate', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao simular transferência',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao simular transferência');
-  }
-  return res.json();
 }
 
 export interface BulkDeleteFilters {
@@ -701,29 +679,19 @@ export interface BulkDeleteFilters {
 }
 
 export async function fetchBulkDeletePreview(filters: BulkDeleteFilters) {
-  const res = await fetch(`${API_BASE}/transactions/bulk-delete-preview`, {
+  return apiRequest<{ count: number; totalAmount: number }>('/transactions/bulk-delete-preview', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(filters),
+    body: filters,
+    fallbackError: 'Falha ao obter prévia de exclusão',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao obter prévia de exclusão');
-  }
-  return res.json() as Promise<{ count: number; totalAmount: number }>;
 }
 
 export async function executeBulkDelete(filters: BulkDeleteFilters) {
-  const res = await fetch(`${API_BASE}/transactions/bulk-delete`, {
+  return apiRequest<{ deletedCount: number }>('/transactions/bulk-delete', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(filters),
+    body: filters,
+    fallbackError: 'Falha ao executar exclusão em massa',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao executar exclusão em massa');
-  }
-  return res.json() as Promise<{ deletedCount: number }>;
 }
 
 // ==========================================
@@ -746,73 +714,51 @@ export interface RecurringResponse {
 }
 
 export async function fetchRecurringTransactions(status?: string): Promise<RecurringResponse> {
-  const query = status && status !== 'ALL' ? `?status=${status}` : '';
-  const res = await fetch(`${API_BASE}/recurring${query}`, {
-    headers: getAuthHeaders(),
-    cache: 'no-store',
+  const query = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : '';
+  return apiRequest<RecurringResponse>(`/recurring${query}`, {
+    fallbackError: 'Falha ao carregar assinaturas e fixos',
   });
-  if (!res.ok) throw new Error('Falha ao carregar assinaturas e fixos');
-  return res.json();
 }
 
 export async function createRecurringTransaction(data: any) {
-  const res = await fetch(`${API_BASE}/recurring`, {
+  return apiRequest('/recurring', {
     method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao criar recorrência',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao criar recorrência');
-  }
-  return res.json();
 }
 
 export async function updateRecurringTransaction(id: string, data: any) {
-  const res = await fetch(`${API_BASE}/recurring/${id}`, {
+  return apiRequest(`/recurring/${id}`, {
     method: 'PUT',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(data),
+    body: data,
+    fallbackError: 'Falha ao atualizar recorrência',
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao atualizar recorrência');
-  }
-  return res.json();
 }
 
 export async function toggleRecurringTransaction(id: string) {
-  const res = await fetch(`${API_BASE}/recurring/${id}/toggle`, {
+  return apiRequest(`/recurring/${id}/toggle`, {
     method: 'PATCH',
-    headers: getAuthHeaders(),
+    fallbackError: 'Falha ao alterar status da recorrência',
   });
-  if (!res.ok) throw new Error('Falha ao alterar status da recorrência');
-  return res.json();
 }
 
 export async function deleteRecurringTransaction(id: string) {
-  const res = await fetch(`${API_BASE}/recurring/${id}`, {
+  return apiRequest(`/recurring/${id}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
+    fallbackError: 'Falha ao excluir recorrência',
   });
-  if (!res.ok) throw new Error('Falha ao excluir recorrência');
-  return res.json();
 }
 
 export async function generateRecurringForMonth(month: string) {
-  const res = await fetch(`${API_BASE}/recurring/generate-month`, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ month }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Falha ao sincronizar recorrências no mês');
-  }
-  return res.json() as Promise<{
+  return apiRequest<{
     message: string;
     createdCount: number;
     skippedCount: number;
     transactions: any[];
-  }>;
+  }>('/recurring/generate-month', {
+    method: 'POST',
+    body: { month },
+    fallbackError: 'Falha ao sincronizar recorrências no mês',
+  });
 }

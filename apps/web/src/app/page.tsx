@@ -61,6 +61,7 @@ import {
   fetchCurrentUser,
   getAuthToken,
   clearAuthToken,
+  clearOfflineCaches,
   fetchPendingTransfers,
   TransferNotificationItem,
   getCurrentMonthKey,
@@ -68,6 +69,7 @@ import {
   getAdjacentMonthKey,
   formatDateBRL,
   formatDateBRLShort,
+  formatBRL,
   type InstallmentScope,
 } from '../lib/api';
 import { TransactionModal } from '../components/TransactionModal';
@@ -104,7 +106,7 @@ import {
 // ============================================================================
 // Local Persistence Cache (Stale-While-Revalidate com isolamento por usuário)
 // ============================================================================
-const getCacheKey = (userId?: string) => (userId ? `homemoney_app_cache_${userId}` : 'homemoney_app_cache_v1');
+const getCacheKey = (userId?: string) => (userId ? `homemoney_app_cache_${userId}` : null);
 
 interface AppCacheData {
   monthlyReports: any[];
@@ -121,9 +123,10 @@ interface AppCacheData {
 
 function getStoredAppCache(userId?: string): AppCacheData | null {
   if (typeof window === 'undefined') return null;
+  const key = getCacheKey(userId);
+  if (!key) return null;
   try {
-    const key = getCacheKey(userId);
-    const raw = localStorage.getItem(key) || (userId ? null : localStorage.getItem('homemoney_app_cache_v1'));
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
@@ -135,8 +138,9 @@ function getStoredAppCache(userId?: string): AppCacheData | null {
 
 function saveAppCache(data: Partial<AppCacheData>, userId?: string) {
   if (typeof window === 'undefined') return;
+  const key = getCacheKey(userId);
+  if (!key) return;
   try {
-    const key = getCacheKey(userId);
     const current = getStoredAppCache(userId) || ({} as any);
     const merged = {
       ...current,
@@ -144,9 +148,6 @@ function saveAppCache(data: Partial<AppCacheData>, userId?: string) {
       cachedAt: Date.now(),
     };
     localStorage.setItem(key, JSON.stringify(merged));
-    if (userId) {
-      localStorage.setItem('homemoney_app_cache_v1', JSON.stringify(merged));
-    }
   } catch (e) {
     console.warn('Erro ao salvar cache local:', e);
   }
@@ -155,8 +156,9 @@ function saveAppCache(data: Partial<AppCacheData>, userId?: string) {
 function clearAppCache(userId?: string) {
   if (typeof window === 'undefined') return;
   try {
-    if (userId) {
-      localStorage.removeItem(getCacheKey(userId));
+    const key = getCacheKey(userId);
+    if (key) {
+      localStorage.removeItem(key);
     }
     localStorage.removeItem('homemoney_app_cache_v1');
   } catch {}
@@ -268,6 +270,10 @@ export default function HomePage() {
   // Fila de Transferências e Reembolsos de Contatos Vinculados
   const [pendingTransfers, setPendingTransfers] = useState<TransferNotificationItem[]>([]);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+
+  // AbortController e contador de requisição para evitar race condition nos filtros
+  const filterAbortRef = useRef<AbortController | null>(null);
+  const filterRequestIdRef = useRef(0);
 
   const loadPendingTransfersData = async () => {
     try {
@@ -441,11 +447,25 @@ export default function HomePage() {
 
     // 2. Busca dados frescos da rede (preservando o mês salvo em cache ou já selecionado)
     loadInitialData(!cached, cached?.selectedMonth);
+
+    // 3. Redireciona automaticamente quando qualquer chamada da API receber 401
+    const handleUnauthorized = () => {
+      clearAppCache(getStoredUser()?.id);
+      setCurrentUser(null);
+      router.push('/login');
+    };
+    window.addEventListener('homemoney:unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('homemoney:unauthorized', handleUnauthorized);
+      filterAbortRef.current?.abort();
+    };
   }, [router]);
 
   const handleLogout = () => {
     const uid = currentUser?.id || getStoredUser()?.id;
+    filterAbortRef.current?.abort();
     clearAuthToken();
+    clearOfflineCaches(uid);
     clearAppCache(uid);
     setCurrentUser(null);
     setMonthlyReports([]);
@@ -511,12 +531,12 @@ export default function HomePage() {
       setSelectedMonth(activeMonth);
       selectedMonthRef.current = activeMonth;
 
-      // Preserva o modo de filtro (Mês ou Intervalo de Datas)
+      // Preserva o modo de filtro (Mês ou Intervalo de Datas, inclusive unilateral)
       let filterResult;
-      if (filterModeRef.current === 'RANGE' && startDateRef.current && endDateRef.current) {
-        filterResult = await fetchTransactionsForFilter(undefined, startDateRef.current, endDateRef.current);
+      if (filterModeRef.current === 'RANGE' && (startDateRef.current || endDateRef.current)) {
+        filterResult = await fetchTransactionsForFilter(undefined, startDateRef.current, endDateRef.current, 'RANGE');
       } else {
-        filterResult = await fetchTransactionsForFilter(activeMonth, '', '');
+        filterResult = await fetchTransactionsForFilter(activeMonth, '', '', 'MONTH');
       }
 
       // Persiste no cache local para carregamento instantâneo nas próximas aberturas
@@ -542,15 +562,28 @@ export default function HomePage() {
     }
   }
 
-  async function fetchTransactionsForFilter(month?: string, start?: string, end?: string) {
+  async function fetchTransactionsForFilter(
+    month?: string,
+    start?: string,
+    end?: string,
+    modeOverride?: 'MONTH' | 'RANGE'
+  ) {
+    filterAbortRef.current?.abort();
+    const controller = new AbortController();
+    filterAbortRef.current = controller;
+    const requestId = ++filterRequestIdRef.current;
+
     try {
       const activeUid = currentUser?.id || getStoredUser()?.id;
-      if (filterMode === 'MONTH' || month) {
-        const m = month || selectedMonth;
+      const effectiveMode = modeOverride ?? (month ? 'MONTH' : filterModeRef.current);
+
+      if (effectiveMode === 'MONTH') {
+        const m = month || selectedMonthRef.current || selectedMonth;
         const [catRep, trans] = await Promise.all([
-          fetchCategoryReports(m),
-          fetchTransactions({ month: m }),
+          fetchCategoryReports(m, controller.signal),
+          fetchTransactions({ month: m }, controller.signal),
         ]);
+        if (requestId !== filterRequestIdRef.current) return null;
         setCategoriesReport(catRep);
         setTransactions(trans);
         saveAppCache({
@@ -560,29 +593,38 @@ export default function HomePage() {
         }, activeUid);
         return { catRep, trans };
       } else {
-        const trans = await fetchTransactions({
-          startDate: start || undefined,
-          endDate: end || undefined,
-        });
+        const trans = await fetchTransactions(
+          {
+            startDate: start || undefined,
+            endDate: end || undefined,
+          },
+          controller.signal
+        );
+        if (requestId !== filterRequestIdRef.current) return null;
         setTransactions(trans);
         const catMap = new Map<string, any>();
-        let grand = 0;
+        let grandCents = 0;
         for (const t of trans) {
           if (t.type === 'EXPENSE' || t.type === 'REIMBURSEMENT') {
-            grand += t.amount;
+            const cents = Math.round((Number(t.amount) || 0) * 100);
+            grandCents += cents;
             const cid = t.categoryId;
             if (!catMap.has(cid)) {
-              catMap.set(cid, { categoryId: cid, categoryName: t.category?.name || 'Outros', total: 0, count: 0 });
+              catMap.set(cid, { categoryId: cid, categoryName: t.category?.name || 'Outros', totalCents: 0, count: 0 });
             }
             const item = catMap.get(cid);
-            item.total += t.amount;
+            item.totalCents += cents;
             item.count += 1;
           }
         }
+        const grand = grandCents / 100;
         const cats = Array.from(catMap.values())
           .map((c) => ({
-            ...c,
-            percentage: grand > 0 ? Math.round((c.total / grand) * 1000) / 10 : 0,
+            categoryId: c.categoryId,
+            categoryName: c.categoryName,
+            total: c.totalCents / 100,
+            count: c.count,
+            percentage: grandCents > 0 ? Math.round((c.totalCents / grandCents) * 1000) / 10 : 0,
           }))
           .sort((a, b) => b.total - a.total);
         const catRep = { grandTotal: grand, categories: cats };
@@ -593,7 +635,8 @@ export default function HomePage() {
         }, activeUid);
         return { catRep, trans };
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return null;
       console.error(err);
       return null;
     }
@@ -601,14 +644,18 @@ export default function HomePage() {
 
   async function handleMonthSelect(month: string) {
     setSelectedMonth(month);
+    selectedMonthRef.current = month;
     setFilterMode('MONTH');
+    filterModeRef.current = 'MONTH';
     setStartDate('');
+    startDateRef.current = '';
     setEndDate('');
+    endDateRef.current = '';
     setCurrentPage(1);
     if (!availableMonths.includes(month)) {
       setAvailableMonths((prev) => Array.from(new Set([...prev, month])).sort());
     }
-    await fetchTransactionsForFilter(month, '', '');
+    await fetchTransactionsForFilter(month, '', '', 'MONTH');
   }
 
   function handlePrevMonth() {
@@ -624,25 +671,36 @@ export default function HomePage() {
   async function handleApplyDateRange() {
     if (!startDate && !endDate) return;
     setFilterMode('RANGE');
+    filterModeRef.current = 'RANGE';
     setCurrentPage(1);
-    await fetchTransactionsForFilter(undefined, startDate, endDate);
+    await fetchTransactionsForFilter(undefined, startDate, endDate, 'RANGE');
   }
 
   function handleClearDateFilter() {
     setStartDate('');
+    startDateRef.current = '';
     setEndDate('');
+    endDateRef.current = '';
     setFilterMode('MONTH');
+    filterModeRef.current = 'MONTH';
     setCurrentPage(1);
-    fetchTransactionsForFilter(selectedMonth, '', '');
+    fetchTransactionsForFilter(selectedMonth, '', '', 'MONTH');
   }
 
   async function handleTogglePaid(id: string) {
     try {
       await toggleTransactionPaid(id);
-      const filterRes = await fetchTransactionsForFilter(filterMode === 'MONTH' ? selectedMonth : undefined, startDate, endDate);
-      const updatedMonths = await fetchMonthlyReports();
+      const [filterRes, updatedMonths, updatedAccs] = await Promise.all([
+        fetchTransactionsForFilter(
+          filterModeRef.current === 'MONTH' ? selectedMonthRef.current : undefined,
+          startDateRef.current,
+          endDateRef.current,
+          filterModeRef.current
+        ),
+        fetchMonthlyReports(),
+        fetchAccounts(),
+      ]);
       setMonthlyReports(updatedMonths);
-      const updatedAccs = await fetchAccounts();
       setAccounts(updatedAccs);
 
       // Sincroniza cache local imediatamente
@@ -652,8 +710,10 @@ export default function HomePage() {
         monthlyReports: updatedMonths,
         accounts: updatedAccs,
       }, activeUid);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      alert(err?.message || 'Erro ao alterar status da transação');
+      throw err;
     }
   }
 
@@ -661,10 +721,17 @@ export default function HomePage() {
     try {
       await deleteTransaction(id, scope);
       setDeleteInstallmentTarget(null);
-      const filterRes = await fetchTransactionsForFilter(filterMode === 'MONTH' ? selectedMonth : undefined, startDate, endDate);
-      const updatedMonths = await fetchMonthlyReports();
+      const [filterRes, updatedMonths, updatedAccs] = await Promise.all([
+        fetchTransactionsForFilter(
+          filterModeRef.current === 'MONTH' ? selectedMonthRef.current : undefined,
+          startDateRef.current,
+          endDateRef.current,
+          filterModeRef.current
+        ),
+        fetchMonthlyReports(),
+        fetchAccounts(),
+      ]);
       setMonthlyReports(updatedMonths);
-      const updatedAccs = await fetchAccounts();
       setAccounts(updatedAccs);
 
       // Sincroniza cache local imediatamente
@@ -702,31 +769,61 @@ export default function HomePage() {
     setIsModalOpen(true);
   }
 
-  // Current month metrics
-  const currentMonthData = monthlyReports.find((m) => m.month === selectedMonth) || {
-    totalIncome: 0,
-    totalExpense: 0,
-    netBalance: 0,
-    accumulatedBalance: 0,
-  };
+  // Current period metrics (respeita modo RANGE ou MONTH)
+  const currentMonthData = useMemo(() => {
+    if (filterMode === 'RANGE') {
+      let incomeCents = 0;
+      let expenseCents = 0;
+      for (const t of transactions) {
+        if (!t.paid) continue;
+        const cents = Math.round((Number(t.amount) || 0) * 100);
+        if (t.type === 'INCOME') {
+          incomeCents += cents;
+        } else if (t.type === 'EXPENSE' || t.type === 'REIMBURSEMENT') {
+          expenseCents += cents;
+        }
+      }
+      const lastAccumulated =
+        monthlyReports.length > 0 ? monthlyReports[monthlyReports.length - 1].accumulatedBalance : 0;
+      return {
+        totalIncome: incomeCents / 100,
+        totalExpense: expenseCents / 100,
+        netBalance: (incomeCents - expenseCents) / 100,
+        accumulatedBalance: lastAccumulated,
+      };
+    }
+
+    return (
+      monthlyReports.find((m) => m.month === selectedMonth) || {
+        totalIncome: 0,
+        totalExpense: 0,
+        netBalance: 0,
+        accumulatedBalance: 0,
+      }
+    );
+  }, [filterMode, transactions, monthlyReports, selectedMonth]);
 
   // Filtered transactions
-  const filteredTransactions = transactions.filter((t) => {
-    const matchesSearch =
-      t.description.toLowerCase().includes(search.toLowerCase()) ||
-      t.category?.name?.toLowerCase().includes(search.toLowerCase()) ||
-      t.person?.name?.toLowerCase().includes(search.toLowerCase()) ||
-      t.account?.name?.toLowerCase().includes(search.toLowerCase());
+  const filteredTransactions = useMemo(() => {
+    const q = search.toLowerCase();
+    return transactions.filter((t) => {
+      const matchesSearch =
+        !q ||
+        t.description.toLowerCase().includes(q) ||
+        t.category?.name?.toLowerCase().includes(q) ||
+        t.person?.name?.toLowerCase().includes(q) ||
+        t.account?.name?.toLowerCase().includes(q);
 
-    const matchesType = typeFilter === 'ALL' || t.type === typeFilter;
-    const matchesAccount = accountFilter === 'ALL' || t.accountId === accountFilter;
-    const matchesPerson = personFilter === 'ALL' || t.personId === personFilter;
-    const matchesStatus =
-      statusFilter === 'ALL' ||
-      (statusFilter === 'PAID' ? t.paid : !t.paid);
+      const matchesType = typeFilter === 'ALL' || t.type === typeFilter;
+      const matchesAccount = accountFilter === 'ALL' || t.accountId === accountFilter;
+      const matchesPerson = personFilter === 'ALL' || t.personId === personFilter;
+      const matchesStatus =
+        statusFilter === 'ALL' ||
+        (statusFilter === 'PAID' ? t.paid : !t.paid);
 
-    return matchesSearch && matchesType && matchesAccount && matchesPerson && matchesStatus;
-  });
+      return matchesSearch && matchesType && matchesAccount && matchesPerson && matchesStatus;
+    });
+  }, [transactions, search, typeFilter, accountFilter, personFilter, statusFilter]);
 
   // Pagination calculations
   const totalItems = filteredTransactions.length;
@@ -742,22 +839,23 @@ export default function HomePage() {
     (personFilter !== 'ALL' ? 1 : 0) +
     (statusFilter !== 'ALL' ? 1 : 0);
 
-  // Resumo dinâmico e responsivo dos lançamentos filtrados
+  // Resumo dinâmico e responsivo dos lançamentos filtrados (em centavos para evitar drift IEEE-754)
   const transactionsSummary = useMemo(() => {
     let incomeCount = 0;
     let expenseCount = 0;
     let paidCount = 0;
     let pendingCount = 0;
-    let totalIncome = 0;
-    let totalExpense = 0;
+    let totalIncomeCents = 0;
+    let totalExpenseCents = 0;
 
     for (const t of filteredTransactions) {
+      const cents = Math.round((Number(t.amount) || 0) * 100);
       if (t.type === 'INCOME') {
         incomeCount++;
-        totalIncome += t.amount;
-      } else {
+        totalIncomeCents += cents;
+      } else if (t.type === 'EXPENSE' || t.type === 'REIMBURSEMENT') {
         expenseCount++;
-        totalExpense += t.amount;
+        totalExpenseCents += cents;
       }
 
       if (t.paid) {
@@ -767,43 +865,41 @@ export default function HomePage() {
       }
     }
 
-    const net = totalIncome - totalExpense;
     return {
       totalCount: filteredTransactions.length,
       incomeCount,
       expenseCount,
       paidCount,
       pendingCount,
-      totalIncome,
-      totalExpense,
-      net,
+      totalIncome: totalIncomeCents / 100,
+      totalExpense: totalExpenseCents / 100,
+      net: (totalIncomeCents - totalExpenseCents) / 100,
     };
   }, [filteredTransactions]);
 
   // Resumo do balanço financeiro consolidado
   const balanceSummary = useMemo(() => {
-    let totalIncome = 0;
-    let totalExpense = 0;
+    let totalIncomeCents = 0;
+    let totalExpenseCents = 0;
     for (const m of monthlyReports) {
-      totalIncome += m.totalIncome || 0;
-      totalExpense += m.totalExpense || 0;
+      totalIncomeCents += Math.round((m.totalIncome || 0) * 100);
+      totalExpenseCents += Math.round((m.totalExpense || 0) * 100);
     }
-    const netBalance = totalIncome - totalExpense;
     const lastAccumulated =
       monthlyReports.length > 0 ? monthlyReports[monthlyReports.length - 1].accumulatedBalance : 0;
     return {
       monthCount: monthlyReports.length,
-      totalIncome,
-      totalExpense,
-      netBalance,
+      totalIncome: totalIncomeCents / 100,
+      totalExpense: totalExpenseCents / 100,
+      netBalance: (totalIncomeCents - totalExpenseCents) / 100,
       lastAccumulated,
     };
   }, [monthlyReports]);
 
-  const pendingExpensesCount = transactions.filter((t) => !t.paid && t.type !== 'INCOME').length;
-
-  const formatBRL = (val: number) =>
-    val?.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) || 'R$ 0,00';
+  const pendingExpensesCount = useMemo(
+    () => transactions.filter((t) => !t.paid && (t.type === 'EXPENSE' || t.type === 'REIMBURSEMENT')).length,
+    [transactions]
+  );
 
   // Loading Screen caso não haja dados em cache para exibir
   if (loading && accounts.length === 0 && transactions.length === 0 && monthlyReports.length === 0) {
@@ -1594,7 +1690,11 @@ export default function HomePage() {
                 <div className="flex items-center gap-0.5 sm:gap-1 p-0.5 bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 shrink-0">
                   <button
                     type="button"
-                    onClick={() => setFilterMode('MONTH')}
+                    onClick={() => {
+                      if (filterMode !== 'MONTH') {
+                        handleMonthSelect(selectedMonth || getCurrentMonthKey());
+                      }
+                    }}
                     className={`px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer ${
                       filterMode === 'MONTH'
                         ? 'bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-xs'
