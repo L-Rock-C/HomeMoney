@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { formatDateBRL } from '../lib/api';
 import {
   X,
   Calendar,
@@ -155,7 +156,7 @@ export function TransactionDetailModal({
                 <Calendar className="w-3.5 h-3.5" /> Data de Vencimento
               </span>
               <p className="font-bold text-slate-900 dark:text-white">
-                {transaction.dueDate}
+                {formatDateBRL(transaction.dueDate)}
               </p>
             </div>
 

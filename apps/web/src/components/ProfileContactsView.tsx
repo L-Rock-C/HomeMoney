@@ -119,16 +119,39 @@ export function ProfileContactsView({
   const [dangerDeleting, setDangerDeleting] = useState(false);
   const [dangerFeedback, setDangerFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const buildDangerFilters = () => {
+    if (dangerScope === 'ALL') {
+      return { scope: 'ALL' as const };
+    }
+    if (dangerScope === 'MONTH') {
+      if (!dangerMonth) return null;
+      return { scope: 'FILTERED' as const, month: dangerMonth };
+    }
+    if (dangerScope === 'ACCOUNT') {
+      if (!dangerAccountId) return null;
+      return { scope: 'FILTERED' as const, accountId: dangerAccountId };
+    }
+    if (dangerScope === 'CATEGORY') {
+      if (!dangerCategoryId) return null;
+      return { scope: 'FILTERED' as const, categoryId: dangerCategoryId };
+    }
+    if (dangerScope === 'PAID') {
+      return { scope: 'FILTERED' as const, paid: true };
+    }
+    if (dangerScope === 'UNPAID') {
+      return { scope: 'FILTERED' as const, paid: false };
+    }
+    return null;
+  };
+
   const loadDangerPreview = async () => {
+    const filters = buildDangerFilters();
+    if (!filters) {
+      setDangerPreview({ count: 0, totalAmount: 0 });
+      return;
+    }
     try {
       setDangerLoading(true);
-      const filters: any = { scope: dangerScope };
-      if (dangerScope === 'MONTH' && dangerMonth) filters.month = dangerMonth;
-      if (dangerScope === 'ACCOUNT' && dangerAccountId) filters.accountId = dangerAccountId;
-      if (dangerScope === 'CATEGORY' && dangerCategoryId) filters.categoryId = dangerCategoryId;
-      if (dangerScope === 'PAID') filters.paid = true;
-      if (dangerScope === 'UNPAID') filters.paid = false;
-
       const preview = await fetchBulkDeletePreview(filters);
       setDangerPreview(preview);
     } catch (e: any) {
@@ -146,6 +169,14 @@ export function ProfileContactsView({
 
   const handleExecuteBulkDelete = async () => {
     if (dangerConfirmText.trim().toUpperCase() !== 'EXCLUIR') return;
+    const filters = buildDangerFilters();
+    if (!filters) {
+      setDangerFeedback({
+        type: 'error',
+        text: 'Selecione um critério de filtro válido antes de executar a exclusão.',
+      });
+      return;
+    }
     if (
       !confirm(
         `CONFIRMAÇÃO FINAL: Deseja realmente excluir permanentemente ${dangerPreview.count} transação(ões)? Esta ação não poderá ser desfeita.`
@@ -156,13 +187,6 @@ export function ProfileContactsView({
     try {
       setDangerDeleting(true);
       setDangerFeedback(null);
-      const filters: any = { scope: dangerScope };
-      if (dangerScope === 'MONTH' && dangerMonth) filters.month = dangerMonth;
-      if (dangerScope === 'ACCOUNT' && dangerAccountId) filters.accountId = dangerAccountId;
-      if (dangerScope === 'CATEGORY' && dangerCategoryId) filters.categoryId = dangerCategoryId;
-      if (dangerScope === 'PAID') filters.paid = true;
-      if (dangerScope === 'UNPAID') filters.paid = false;
-
       const res = await executeBulkDelete(filters);
       setDangerFeedback({
         type: 'success',
@@ -400,7 +424,7 @@ export function ProfileContactsView({
         });
 
         if (contactEmail.trim() && created?.id) {
-          await linkPersonToUser(created.id, contactEmail.trim().toLowerCase()).catch(() => {});
+          await linkPersonToUser(created.id, contactEmail.trim().toLowerCase());
         }
       }
 

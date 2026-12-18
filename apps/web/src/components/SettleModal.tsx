@@ -2,8 +2,14 @@
 
 import React, { useState, useEffect } from 'react';
 import { X, HandCoins, CheckCircle2, Calendar, CheckSquare, Square, AlertCircle, ArrowRight } from 'lucide-react';
-import { settleDebt, fetchPersonPendingTransactions } from '../lib/api';
-import { parseBRLAmount } from '../lib/bankNotificationService';
+import {
+  settleDebt,
+  fetchPersonPendingTransactions,
+  formatBRL,
+  formatDateBRL,
+  getTodayDateString,
+  parseBRLAmount,
+} from '../lib/api';
 import { SelectDropdown } from './ui/FormControls';
 
 interface SettleModalProps {
@@ -23,11 +29,32 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [accountId, setAccountId] = useState(accounts[0]?.id || '');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(() => getTodayDateString());
 
   // Editable settlement amount state
   const [customAmount, setCustomAmount] = useState<string>('');
   const [isManuallyEdited, setIsManuallyEdited] = useState<boolean>(false);
+
+  // Helper: calcula saldo líquido com sinal (+REIMBURSEMENT a receber, -EXPENSE a pagar)
+  function computeSignedNet(items: any[]): number {
+    let cents = 0;
+    for (const t of items) {
+      const amountCents = Math.round((Number(t.amount) || 0) * 100);
+      if (t.type === 'EXPENSE') {
+        cents -= amountCents;
+      } else {
+        cents += amountCents;
+      }
+    }
+    return cents / 100;
+  }
+
+  // Sincroniza carteira padrão quando accounts carrega
+  useEffect(() => {
+    if (isOpen && !accountId && accounts.length > 0) {
+      setAccountId(accounts[0].id);
+    }
+  }, [isOpen, accountId, accounts]);
 
   // Load itemized pending transactions when modal opens
   useEffect(() => {
@@ -37,6 +64,11 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
       setCustomAmount('');
       setIsManuallyEdited(false);
       return;
+    }
+
+    setDate(getTodayDateString());
+    if (accounts.length > 0 && !accounts.some((a) => a.id === accountId)) {
+      setAccountId(accounts[0].id);
     }
 
     async function loadPending() {
@@ -49,9 +81,9 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
         const allIds = new Set<string>(items.map((t: any) => t.id));
         setSelectedIds(allIds);
 
-        // Set default editable amount to sum of all items
-        const initialSum = items.reduce((sum: number, t: any) => sum + t.amount, 0);
-        setCustomAmount(initialSum > 0 ? initialSum.toFixed(2).replace('.', ',') : '0,00');
+        // Set default editable amount to absolute net of all items
+        const initialNet = Math.abs(computeSignedNet(items));
+        setCustomAmount(initialNet > 0 ? initialNet.toFixed(2).replace('.', ',') : '0,00');
         setIsManuallyEdited(false);
       } catch (err: any) {
         setError(err.message || 'Erro ao carregar transações pendentes');
@@ -76,10 +108,8 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
 
     // If user hasn't manually overridden the amount, update amount to reflect new selection
     if (!isManuallyEdited) {
-      const newSum = pendingTransactions
-        .filter((t) => next.has(t.id))
-        .reduce((sum, t) => sum + t.amount, 0);
-      setCustomAmount(newSum > 0 ? newSum.toFixed(2).replace('.', ',') : '0,00');
+      const newNet = Math.abs(computeSignedNet(pendingTransactions.filter((t) => next.has(t.id))));
+      setCustomAmount(newNet > 0 ? newNet.toFixed(2).replace('.', ',') : '0,00');
     }
   }
 
@@ -93,23 +123,21 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
     setSelectedIds(next);
 
     if (!isManuallyEdited) {
-      const newSum = pendingTransactions
-        .filter((t) => next.has(t.id))
-        .reduce((sum, t) => sum + t.amount, 0);
-      setCustomAmount(newSum > 0 ? newSum.toFixed(2).replace('.', ',') : '0,00');
+      const newNet = Math.abs(computeSignedNet(pendingTransactions.filter((t) => next.has(t.id))));
+      setCustomAmount(newNet > 0 ? newNet.toFixed(2).replace('.', ',') : '0,00');
     }
   }
 
-  // Calculate sum of selected items
-  const selectedTotal = pendingTransactions
-    .filter((t) => selectedIds.has(t.id))
-    .reduce((sum, t) => sum + t.amount, 0);
+  // Calculate signed net of selected items (+ = receber do contato, - = pagar ao contato)
+  const selectedSignedNet = computeSignedNet(
+    pendingTransactions.filter((t) => selectedIds.has(t.id))
+  );
+  const selectedTotal = Math.abs(selectedSignedNet);
+  const settlementDirection: 'RECEIVE' | 'PAY' = selectedSignedNet < 0 ? 'PAY' : 'RECEIVE';
+  const isPayingContact = settlementDirection === 'PAY';
 
   // Parse custom amount numeric value
   const parsedCustomAmount = parseBRLAmount(customAmount);
-
-  const formatBRL = (val: number) =>
-    val?.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) || 'R$ 0,00';
 
   async function handleSettle(e: React.FormEvent) {
     e.preventDefault();
@@ -131,9 +159,10 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
         accountId: accountId || accounts[0]?.id,
         amount: Math.round(parsedCustomAmount * 100) / 100,
         date,
+        direction: settlementDirection,
         description: `Acerto de contas com ${person.name} (${selectedIds.size} itens quitados)`,
         transactionIds: Array.from(selectedIds),
-      } as any);
+      });
 
       onSuccess();
       onClose();
@@ -158,7 +187,7 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
                 Acerto de Contas: {person.name}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Selecione as despesas adiantadas por você (Lucas) que estão sendo quitadas
+                Selecione os itens pendentes que estão sendo quitados ({isPayingContact ? 'você paga ao contato' : 'você recebe do contato'})
               </p>
             </div>
           </div>
@@ -224,7 +253,11 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
                             {t.description}
                           </div>
                           <div className="text-xs text-slate-400 flex items-center gap-2 mt-0.5">
-                            <span>Venc: {t.dueDate}</span>
+                            <span>Venc: {formatDateBRL(t.dueDate)}</span>
+                            <span>•</span>
+                            <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${t.type === 'EXPENSE' ? 'bg-rose-500/10 text-rose-500' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'}`}>
+                              {t.type === 'EXPENSE' ? 'A pagar' : 'A receber'}
+                            </span>
                             <span>•</span>
                             <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-[10px]">
                               {t.category?.name}
@@ -251,7 +284,7 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Valor a Quitar / Recebido (R$) *
+                  {isPayingContact ? 'Valor a Pagar (R$) *' : 'Valor a Quitar / Recebido (R$) *'}
                 </label>
                 <div className="relative">
                   <span className="absolute left-3.5 top-2.5 text-xs font-bold text-slate-400">R$</span>
@@ -307,7 +340,7 @@ export function SettleModal({ isOpen, onClose, onSuccess, person, accounts }: Se
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-slate-200 dark:border-slate-800/80">
               <div>
                 <SelectDropdown
-                  label="Conta/Carteira que recebeu o dinheiro"
+                  label={isPayingContact ? 'Conta/Carteira de saída do pagamento' : 'Conta/Carteira que recebeu o dinheiro'}
                   value={accountId}
                   onChange={(e) => setAccountId(e.target.value)}
                 >

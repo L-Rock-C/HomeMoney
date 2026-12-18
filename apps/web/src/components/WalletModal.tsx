@@ -12,8 +12,7 @@ import {
   Sparkles,
   Calendar,
 } from 'lucide-react';
-import { createAccount, updateAccount, deleteAccount } from '../lib/api';
-import { parseBRLAmount } from '../lib/bankNotificationService';
+import { createAccount, updateAccount, deleteAccount, parseBRLAmount } from '../lib/api';
 import { TextInput, CurrencyInput } from './ui/FormControls';
 
 interface WalletModalProps {
@@ -119,7 +118,7 @@ export function WalletModal({
       return;
     }
 
-    const cleanBalance = parseBRLAmount(initialBalance);
+    const cleanBalance = parseBRLAmount(initialBalance, { allowNegative: true });
     const parsedDueDay = type === 'CHECKING' && dueDay.trim() ? parseInt(dueDay, 10) : null;
     if (type === 'CHECKING' && dueDay.trim()) {
       if (isNaN(parsedDueDay!) || parsedDueDay! < 1 || parsedDueDay! > 31) {

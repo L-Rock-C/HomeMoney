@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { formatDateBRL, getTodayDateString } from '../lib/api';
 import {
   Clock,
   AlertCircle,
@@ -64,7 +65,7 @@ export function PlannedExpensesView({
   const [accountFilter, setAccountFilter] = useState<string>('ALL');
   const [payingId, setPayingId] = useState<string | null>(null);
 
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const todayStr = useMemo(() => getTodayDateString(), []);
 
   // Helper para cálculo do status do vencimento
   const getDueStatus = (dueDateStr?: string) => {
@@ -164,8 +165,9 @@ export function PlannedExpensesView({
   // Transações filtradas para a tabela e cards
   const filteredList = useMemo(() => {
     return allPendingTransactions.filter((t) => {
-      // 1. Tipo
-      if (typeFilter !== 'ALL' && t.type !== typeFilter) return false;
+      // 1. Tipo (EXPENSE inclui também REIMBURSEMENT para alinhar com os KPIs)
+      if (typeFilter === 'EXPENSE' && t.type !== 'EXPENSE' && t.type !== 'REIMBURSEMENT') return false;
+      if (typeFilter === 'INCOME' && t.type !== 'INCOME') return false;
 
       // 2. Categoria
       if (categoryFilter !== 'ALL' && t.categoryId !== categoryFilter) return false;
@@ -433,7 +435,13 @@ export function PlannedExpensesView({
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              Todos ({allPendingTransactions.length})
+              Todos ({
+                typeFilter === 'ALL'
+                  ? allPendingTransactions.length
+                  : typeFilter === 'EXPENSE'
+                    ? metrics.expenseCount
+                    : allPendingTransactions.filter((t) => t.type === 'INCOME').length
+              })
             </button>
             <button
               onClick={() => setStatusFilter('OVERDUE')}
@@ -740,7 +748,7 @@ export function PlannedExpensesView({
                           )}
                         </div>
                         <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                          <span>{t.dueDate}</span>
+                          <span>{formatDateBRL(t.dueDate)}</span>
                           <span>•</span>
                           <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${status.badgeClass}`}>
                             {status.label}
@@ -851,7 +859,7 @@ export function PlannedExpensesView({
                       {t.description}
                     </div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
-                      Vence em: {t.dueDate}
+                      Vence em: {formatDateBRL(t.dueDate)}
                     </div>
                   </div>
                   <span className="text-xs font-bold text-slate-900 dark:text-white shrink-0">

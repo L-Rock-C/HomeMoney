@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Repeat,
   Plus,
@@ -32,26 +32,9 @@ import {
   toggleRecurringTransaction,
   deleteRecurringTransaction,
   generateRecurringForMonth,
+  formatMonthYearLabel,
   RecurringMetrics,
 } from '../lib/api';
-
-const MONTH_NAMES_SHORT = [
-  'jan', 'fev', 'mar', 'abr', 'mai', 'jun',
-  'jul', 'ago', 'set', 'out', 'nov', 'dez'
-];
-
-const formatMonthYearLabel = (monthKey: string) => {
-  if (!monthKey) return '';
-  const parts = monthKey.split('-');
-  if (parts.length === 2) {
-    const year = parts[0];
-    const monthIdx = parseInt(parts[1], 10) - 1;
-    if (monthIdx >= 0 && monthIdx < 12) {
-      return `${MONTH_NAMES_SHORT[monthIdx]}/${year}`;
-    }
-  }
-  return monthKey;
-};
 
 interface RecurringTransactionsViewProps {
   selectedMonth: string;
@@ -86,7 +69,21 @@ export function RecurringTransactionsView({
   });
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showTempFeedback = (msg: string) => {
+    setSyncFeedback(msg);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setSyncFeedback(null), 4000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
 
   // Filters
   const [search, setSearch] = useState('');
@@ -111,23 +108,33 @@ export function RecurringTransactionsView({
   }, []);
 
   const handleToggle = async (id: string) => {
+    if (busyId) return;
     try {
+      setBusyId(id);
       await toggleRecurringTransaction(id);
-      loadData();
-    } catch (err) {
+      await loadData();
+    } catch (err: any) {
       console.error('Erro ao alternar status da recorrência:', err);
+      showTempFeedback(err?.message || 'Erro ao alterar status da recorrência');
+    } finally {
+      setBusyId(null);
     }
   };
 
   const handleDelete = async (id: string, description: string) => {
+    if (busyId) return;
     if (!window.confirm(`Tem certeza que deseja remover a recorrência "${description}"?`)) {
       return;
     }
     try {
+      setBusyId(id);
       await deleteRecurringTransaction(id);
-      loadData();
-    } catch (err) {
+      await loadData();
+    } catch (err: any) {
       console.error('Erro ao excluir recorrência:', err);
+      showTempFeedback(err?.message || 'Erro ao excluir recorrência');
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -136,7 +143,7 @@ export function RecurringTransactionsView({
       setSyncing(true);
       setSyncFeedback(null);
       const res = await generateRecurringForMonth(selectedMonth);
-      setSyncFeedback(
+      showTempFeedback(
         res.createdCount > 0
           ? `${res.createdCount} lançamentos gerados no mês ${selectedMonth}!`
           : `Todos os lançamentos ativos já existem em ${selectedMonth}.`
@@ -144,14 +151,23 @@ export function RecurringTransactionsView({
       if (onSyncCompleted) {
         onSyncCompleted();
       }
-      setTimeout(() => setSyncFeedback(null), 4000);
     } catch (err: any) {
-      setSyncFeedback(err.message || 'Erro ao sincronizar recorrências');
-      setTimeout(() => setSyncFeedback(null), 4000);
+      showTempFeedback(err.message || 'Erro ao sincronizar recorrências');
     } finally {
       setSyncing(false);
     }
   };
+
+  // Indexa transações do mês por recurringId para consulta O(1)
+  const monthTxByRecurringId = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const t of transactions) {
+      if (t.recurringId && !map.has(t.recurringId)) {
+        map.set(t.recurringId, t);
+      }
+    }
+    return map;
+  }, [transactions]);
 
   // Filtered items
   const filteredItems = useMemo(() => {
@@ -515,7 +531,7 @@ export function RecurringTransactionsView({
                       {/* Situação no Mês Selecionado */}
                       <td className="py-3 px-4 text-center whitespace-nowrap">
                         {(() => {
-                          const monthTx = transactions.find((t: any) => t.recurringId === item.id);
+                          const monthTx = monthTxByRecurringId.get(item.id);
                           if (monthTx) {
                             if (monthTx.paid) {
                               return (

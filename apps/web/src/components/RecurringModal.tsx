@@ -22,8 +22,7 @@ import {
   Briefcase,
   Home,
 } from 'lucide-react';
-import { createRecurringTransaction, updateRecurringTransaction } from '../lib/api';
-import { parseBRLAmount } from '../lib/bankNotificationService';
+import { createRecurringTransaction, updateRecurringTransaction, parseBRLAmount } from '../lib/api';
 import { TextInput, CurrencyInput, Checkbox, SelectDropdown } from './ui/FormControls';
 
 interface RecurringModalProps {
@@ -126,7 +125,7 @@ export function RecurringModal({
   const [type, setType] = useState<'EXPENSE' | 'INCOME'>('EXPENSE');
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
-  const [recurrenceDay, setRecurrenceDay] = useState<number>(5);
+  const [recurrenceDay, setRecurrenceDay] = useState<string>('5');
   const [paymentMethod, setPaymentMethod] = useState('Crédito');
   const [accountId, setAccountId] = useState(accounts[0]?.id || '');
   const [categoryId, setCategoryId] = useState(categories[0]?.id || '');
@@ -136,36 +135,40 @@ export function RecurringModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Populate form on edit
+  // Populate form on edit/open (não depende de accounts/categories para não resetar durante digitação)
   useEffect(() => {
+    if (!isOpen) return;
     if (recurringToEdit) {
-      setType(recurringToEdit.type === 'INCOME' ? 'INCOME' : 'EXPENSE');
+      const editType = recurringToEdit.type === 'INCOME' ? 'INCOME' : 'EXPENSE';
+      const defaultCats = categories.filter((c) => (editType === 'INCOME' ? c.isIncome : !c.isIncome));
+      setType(editType);
       setDescription(recurringToEdit.description || '');
       setAmount(
         recurringToEdit.amount
-          ? recurringToEdit.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })
+          ? Number(recurringToEdit.amount).toFixed(2).replace('.', ',')
           : ''
       );
-      setRecurrenceDay(recurringToEdit.recurrenceDay || 5);
-      setPaymentMethod(recurringToEdit.paymentMethod || 'Crédito');
+      setRecurrenceDay(String(recurringToEdit.recurrenceDay || 5));
+      setPaymentMethod(recurringToEdit.paymentMethod || paymentMethods[0]?.name || 'Crédito');
       setAccountId(recurringToEdit.accountId || accounts[0]?.id || '');
-      setCategoryId(recurringToEdit.categoryId || categories[0]?.id || '');
+      setCategoryId(recurringToEdit.categoryId || defaultCats[0]?.id || categories[0]?.id || '');
       setAutoGenerate(recurringToEdit.autoGenerate !== false);
       setNotes(recurringToEdit.notes || '');
     } else {
       // Default reset
+      const expenseCats = categories.filter((c) => !c.isIncome);
       setType('EXPENSE');
       setDescription('');
       setAmount('');
-      setRecurrenceDay(5);
-      setPaymentMethod('Crédito');
+      setRecurrenceDay('5');
+      setPaymentMethod(paymentMethods[0]?.name || 'Crédito');
       setAccountId(accounts[0]?.id || '');
-      setCategoryId(categories[0]?.id || '');
+      setCategoryId(expenseCats[0]?.id || categories[0]?.id || '');
       setAutoGenerate(true);
       setNotes('');
     }
     setError(null);
-  }, [recurringToEdit, isOpen, accounts, categories]);
+  }, [recurringToEdit, isOpen]);
 
   if (!isOpen) return null;
 
@@ -181,7 +184,7 @@ export function RecurringModal({
     if (preset.amount) {
       setAmount(preset.amount);
     }
-    setRecurrenceDay(preset.day);
+    setRecurrenceDay(String(preset.day));
     setPaymentMethod(preset.method);
 
     // Tenta encontrar uma categoria compatível
@@ -205,7 +208,7 @@ export function RecurringModal({
         throw new Error('Informe um valor válido maior que zero');
       }
 
-      const day = Math.min(31, Math.max(1, recurrenceDay || 1));
+      const day = Math.min(31, Math.max(1, parseInt(recurrenceDay, 10) || 1));
 
       if (isEditing && recurringToEdit) {
         await updateRecurringTransaction(recurringToEdit.id, {
@@ -367,11 +370,11 @@ export function RecurringModal({
                   min={1}
                   max={31}
                   value={recurrenceDay}
-                  onChange={(e) => setRecurrenceDay(parseInt(e.target.value, 10) || 1)}
+                  onChange={(e) => setRecurrenceDay(e.target.value)}
                   className="w-20 px-3 py-2 text-sm font-bold text-center bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-purple-500"
                 />
                 <span className="text-xs text-slate-500 dark:text-slate-400">
-                  Todo dia <strong>{recurrenceDay}</strong> de cada mês
+                  Todo dia <strong>{Math.min(31, Math.max(1, parseInt(recurrenceDay, 10) || 1))}</strong> de cada mês
                 </span>
               </div>
             </div>
@@ -422,12 +425,22 @@ export function RecurringModal({
                 onChange={(e) => setPaymentMethod(e.target.value)}
                 leftIcon={<CreditCard className="w-4 h-4 text-slate-400" />}
               >
-                <option value="Crédito">Cartão de Crédito</option>
-                <option value="Débito Automático">Débito Automático / Conta</option>
-                <option value="Pix">Pix</option>
-                <option value="Boleto">Boleto Bancário</option>
-                <option value="Dinheiro">Dinheiro</option>
-                <option value="Outro">Outro</option>
+                {paymentMethods.length > 0 ? (
+                  paymentMethods.map((pm) => (
+                    <option key={pm.id} value={pm.name}>
+                      {pm.name}
+                    </option>
+                  ))
+                ) : (
+                  <>
+                    <option value="Crédito">Cartão de Crédito</option>
+                    <option value="Débito Automático">Débito Automático / Conta</option>
+                    <option value="Pix">Pix</option>
+                    <option value="Boleto">Boleto Bancário</option>
+                    <option value="Dinheiro">Dinheiro</option>
+                    <option value="Outro">Outro</option>
+                  </>
+                )}
               </SelectDropdown>
             </div>
           </div>

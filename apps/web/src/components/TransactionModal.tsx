@@ -24,8 +24,9 @@ import {
   createPerson,
   createAccount,
   formatDueDateWithDay,
+  getTodayDateString,
+  parseBRLAmount,
 } from '../lib/api';
-import { parseBRLAmount } from '../lib/bankNotificationService';
 import { TextInput, CurrencyInput, Checkbox, SelectDropdown } from './ui/FormControls';
 
 interface TransactionModalProps {
@@ -54,13 +55,14 @@ export function TransactionModal({
   onReloadAuxiliaryData,
 }: TransactionModalProps) {
   const isEditing = Boolean(transactionToEdit);
-  const today = new Date().toISOString().split('T')[0];
-  const defaultAcc = accounts[0];
-  const initialDueDate = defaultAcc?.dueDay
-    ? formatDueDateWithDay(defaultMonth || today, defaultAcc.dueDay)
-    : defaultMonth
-      ? `${defaultMonth}-05`
-      : today;
+  const today = getTodayDateString();
+  const computeInitialDueDate = (acc: any) =>
+    acc?.dueDay
+      ? formatDueDateWithDay(defaultMonth || today, acc.dueDay)
+      : defaultMonth
+        ? `${defaultMonth}-05`
+        : today;
+  const initialDueDate = computeInitialDueDate(accounts[0]);
 
   // Form states
   const [type, setType] = useState<'EXPENSE' | 'INCOME' | 'REIMBURSEMENT'>('EXPENSE');
@@ -88,14 +90,20 @@ export function TransactionModal({
   const [newAccountDueDay, setNewAccountDueDay] = useState('');
 
   const [loading, setLoading] = useState(false);
+  const [quickAddLoading, setQuickAddLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Sync state when editing or opening
   useEffect(() => {
+    if (!isOpen) return;
     if (transactionToEdit) {
       setType(transactionToEdit.type || 'EXPENSE');
       setDescription(transactionToEdit.description || '');
-      setAmount(String(transactionToEdit.amount || ''));
+      setAmount(
+        transactionToEdit.amount !== undefined && transactionToEdit.amount !== null
+          ? Number(transactionToEdit.amount).toFixed(2).replace('.', ',')
+          : ''
+      );
       setPurchaseDate(transactionToEdit.purchaseDate?.slice(0, 10) || today);
       setDueDate(transactionToEdit.dueDate?.slice(0, 10) || initialDueDate);
       setPaid(Boolean(transactionToEdit.paid));
@@ -112,12 +120,7 @@ export function TransactionModal({
       setAmount('');
       setPurchaseDate(today);
       const firstAcc = accounts[0];
-      const initialDue = firstAcc?.dueDay
-        ? formatDueDateWithDay(defaultMonth || today, firstAcc.dueDay)
-        : defaultMonth
-          ? `${defaultMonth}-05`
-          : today;
-      setDueDate(initialDue);
+      setDueDate(computeInitialDueDate(firstAcc));
       setPaid(false);
       setPaymentMethod('Crédito');
       setAccountId(firstAcc?.id || '');
@@ -132,7 +135,7 @@ export function TransactionModal({
     setShowQuickPerson(false);
     setShowQuickAccount(false);
     setNewAccountDueDay('');
-  }, [transactionToEdit, isOpen]);
+  }, [transactionToEdit, isOpen, defaultMonth]);
 
   if (!isOpen) return null;
 
@@ -149,7 +152,8 @@ export function TransactionModal({
   // Inline Quick Add Handlers
   async function handleQuickAddCategory(e: React.MouseEvent) {
     e.preventDefault();
-    if (!newCategoryName.trim()) return;
+    if (!newCategoryName.trim() || quickAddLoading) return;
+    setQuickAddLoading(true);
     try {
       const created = await createCategory({ name: newCategoryName.trim() });
       if (onReloadAuxiliaryData) onReloadAuxiliaryData();
@@ -158,12 +162,15 @@ export function TransactionModal({
       setShowQuickCategory(false);
     } catch (err: any) {
       setError(err.message || 'Falha ao adicionar categoria rápida');
+    } finally {
+      setQuickAddLoading(false);
     }
   }
 
   async function handleQuickAddPerson(e: React.MouseEvent) {
     e.preventDefault();
-    if (!newPersonName.trim()) return;
+    if (!newPersonName.trim() || quickAddLoading) return;
+    setQuickAddLoading(true);
     try {
       const created = await createPerson({ name: newPersonName.trim() });
       if (onReloadAuxiliaryData) onReloadAuxiliaryData();
@@ -172,12 +179,15 @@ export function TransactionModal({
       setShowQuickPerson(false);
     } catch (err: any) {
       setError(err.message || 'Falha ao adicionar contato rápido');
+    } finally {
+      setQuickAddLoading(false);
     }
   }
 
   async function handleQuickAddAccount(e: React.MouseEvent) {
     e.preventDefault();
-    if (!newAccountName.trim()) return;
+    if (!newAccountName.trim() || quickAddLoading) return;
+    setQuickAddLoading(true);
     try {
       const parsedDueDay =
         newAccountType === 'CHECKING' && newAccountDueDay.trim()
@@ -199,6 +209,8 @@ export function TransactionModal({
       setShowQuickAccount(false);
     } catch (err: any) {
       setError(err.message || 'Falha ao adicionar carteira rápida');
+    } finally {
+      setQuickAddLoading(false);
     }
   }
 
@@ -211,6 +223,15 @@ export function TransactionModal({
       const numAmount = parseBRLAmount(amount);
       if (isNaN(numAmount) || numAmount <= 0) {
         throw new Error('Informe um valor válido maior que zero');
+      }
+
+      const resolvedAccountId = accountId || accounts[0]?.id;
+      const resolvedCategoryId = categoryId || categories[0]?.id;
+      if (!resolvedAccountId) {
+        throw new Error('Selecione ou cadastre uma carteira/conta antes de salvar.');
+      }
+      if (!resolvedCategoryId) {
+        throw new Error('Selecione ou cadastre uma categoria antes de salvar.');
       }
 
       const installmentsNum = Math.max(1, parseInt(String(totalInstallments), 10) || 1);
@@ -226,8 +247,8 @@ export function TransactionModal({
             dueDate,
             paid,
             paymentMethod,
-            accountId: accountId || accounts[0]?.id,
-            categoryId: categoryId || categories[0]?.id,
+            accountId: resolvedAccountId,
+            categoryId: resolvedCategoryId,
             personId: personId || null,
             notes: notes || null,
           },
@@ -242,8 +263,8 @@ export function TransactionModal({
           dueDate,
           paid,
           paymentMethod,
-          accountId: accountId || accounts[0]?.id,
-          categoryId: categoryId || categories[0]?.id,
+          accountId: resolvedAccountId,
+          categoryId: resolvedCategoryId,
           personId: personId || null,
           totalInstallments: installmentsNum,
           notes: notes || null,
@@ -626,7 +647,7 @@ export function TransactionModal({
                     value={personId}
                     onChange={(e) => setPersonId(e.target.value)}
                   >
-                    <option value="">Nenhum (Despesa própria de Lucas)</option>
+                    <option value="">Nenhum (Despesa própria)</option>
                     {people.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}

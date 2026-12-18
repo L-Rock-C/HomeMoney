@@ -2092,7 +2092,7 @@ export default function HomePage() {
                             </button>
                           </td>
                           <td className="py-3 px-4 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                            {t.dueDate}
+                            {formatDateBRL(t.dueDate)}
                           </td>
                           <td className="py-3 px-4 font-medium text-slate-900 dark:text-white">
                             <div className="flex items-center gap-2">
@@ -2259,7 +2259,7 @@ export default function HomePage() {
                               )}
                             </div>
                             <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              <span>{t.dueDate}</span>
+                              <span>{formatDateBRL(t.dueDate)}</span>
                               <span>•</span>
                               <span className="truncate">{t.category?.name || 'Geral'}</span>
                               {t.person && (

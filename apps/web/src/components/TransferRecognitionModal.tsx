@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   CheckCircle2,
@@ -18,7 +18,7 @@ import {
   Loader2,
   Sparkles,
 } from 'lucide-react';
-import { TransferNotificationItem, respondToTransfer } from '../lib/api';
+import { TransferNotificationItem, respondToTransfer, formatDateBRL } from '../lib/api';
 import { Checkbox, SelectDropdown } from './ui/FormControls';
 
 interface TransferRecognitionModalProps {
@@ -45,6 +45,23 @@ export function TransferRecognitionModal({
   const [loadingAction, setLoadingAction] = useState<'ACCEPT' | 'REJECT' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Reset feedback & index when modal opens/closes and clear pending timers on unmount
+  useEffect(() => {
+    if (!isOpen) {
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setLoadingAction(null);
+      setCurrentIndex(0);
+    }
+    return () => {
+      if (closeTimeoutRef.current) {
+        clearTimeout(closeTimeoutRef.current);
+        closeTimeoutRef.current = null;
+      }
+    };
+  }, [isOpen]);
 
   // Set default account when accounts change
   useEffect(() => {
@@ -66,12 +83,11 @@ export function TransferRecognitionModal({
   // Auto-ajusta o targetType de acordo com o tipo da transferência recebida
   useEffect(() => {
     if (currentItem) {
-      if (currentItem.type === 'EXPENSE' || currentItem.type === 'SETTLEMENT') {
+      if (currentItem.type === 'EXPENSE' || currentItem.type === 'TRANSFER') {
         setTargetType('INCOME');
-      } else if (currentItem.type === 'REIMBURSEMENT') {
-        setTargetType('EXPENSE');
       } else {
-        setTargetType('INCOME');
+        // SETTLEMENT (remetente recebeu), REIMBURSEMENT (remetente pagou por você), INCOME => EXPENSE no destinatário
+        setTargetType('EXPENSE');
       }
     }
   }, [currentItem?.id, currentItem?.type]);
@@ -101,14 +117,14 @@ export function TransferRecognitionModal({
           : 'Transferência recusada.'
       );
 
-      setTimeout(() => {
+      closeTimeoutRef.current = setTimeout(() => {
         setSuccessMsg(null);
         setLoadingAction(null);
         onSuccess();
         if (totalItems <= 1) {
           onClose();
         } else {
-          setCurrentIndex((prev) => Math.min(prev, totalItems - 2));
+          setCurrentIndex((prev) => Math.min(prev, Math.max(0, totalItems - 2)));
         }
       }, 1000);
     } catch (err: any) {
@@ -221,11 +237,7 @@ export function TransferRecognitionModal({
                     : 'Despesa'}
                 </span>
                 <span className="text-[11px] text-slate-400 block mt-0.5">
-                  {new Date(currentItem.date).toLocaleDateString('pt-BR', {
-                    day: '2-digit',
-                    month: 'short',
-                    year: 'numeric',
-                  })}
+                  {formatDateBRL(currentItem.date)}
                 </span>
               </div>
             </div>
@@ -271,7 +283,7 @@ export function TransferRecognitionModal({
               </span>
               <span className="flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5" />
-                Data: {new Date(currentItem.date).toLocaleDateString('pt-BR')}
+                Data: {formatDateBRL(currentItem.date)}
               </span>
             </div>
           </div>

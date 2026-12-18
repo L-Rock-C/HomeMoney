@@ -461,18 +461,29 @@ export function PeopleTableView({
 
                 <div className="text-right shrink-0 flex items-center gap-2">
                   <div>
-                    <span
-                      className={`text-sm font-extrabold whitespace-nowrap block ${
-                        hasPending
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-slate-400'
-                      }`}
-                    >
-                      {formatBRL(p.toReceive || 0)}
-                    </span>
-                    <span className="text-[10px] text-slate-400 block -mt-0.5">
-                      A receber
-                    </span>
+                    {(() => {
+                      const net = p.netBalance ?? (p.toReceive || 0) - (p.toPay || 0);
+                      const isPositive = net > 0.009;
+                      const isNegative = net < -0.009;
+                      return (
+                        <>
+                          <span
+                            className={`text-sm font-extrabold whitespace-nowrap block ${
+                              isPositive
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : isNegative
+                                  ? 'text-rose-500'
+                                  : 'text-slate-400'
+                            }`}
+                          >
+                            {formatBRL(Math.abs(net))}
+                          </span>
+                          <span className="text-[10px] text-slate-400 block -mt-0.5">
+                            {isPositive ? 'A receber' : isNegative ? 'A pagar' : 'Quitado'}
+                          </span>
+                        </>
+                      );
+                    })()}
                   </div>
                   <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                 </div>
