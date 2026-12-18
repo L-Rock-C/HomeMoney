@@ -10,7 +10,16 @@ import {
   getAdjacentMonthKey,
   formatBRL,
   parseBRLAmount,
+  type Account,
+  type Category,
+  type ContactInvite,
   type InstallmentScope,
+  type MonthlyBalance,
+  type PaymentMethodItem,
+  type Person,
+  type RecurringTransaction,
+  type Transaction,
+  type UserProfile,
 } from '@homemoney/shared';
 
 export {
@@ -61,13 +70,13 @@ export function setAuthToken(token: string) {
   }
 }
 
-export function getStoredUser(): any | null {
+export function getStoredUser(): UserProfile | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem('homemoney_user');
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    return parsed && typeof parsed === 'object' ? (parsed as UserProfile) : null;
   } catch {
     try {
       localStorage.removeItem('homemoney_user');
@@ -76,7 +85,7 @@ export function getStoredUser(): any | null {
   }
 }
 
-export function setStoredUser(user: any) {
+export function setStoredUser(user: UserProfile) {
   if (typeof window !== 'undefined') {
     localStorage.setItem('homemoney_user', JSON.stringify(user));
   }
@@ -158,7 +167,7 @@ function extractErrorMessage(errBody: unknown, fallback: string): string {
   return fallback;
 }
 
-async function apiRequest<T = any>(path: string, options: ApiRequestOptions): Promise<T> {
+async function apiRequest<T = unknown>(path: string, options: ApiRequestOptions): Promise<T> {
   const { method = 'GET', body, fallbackError, skipAuth = false, signal, expectEmpty = false } = options;
 
   const headers: Record<string, string> = {};
@@ -226,7 +235,7 @@ async function apiGetWithOfflineFallback<T>(
 // ==========================================
 
 export async function loginUser(data: { identifier: string; password: string }) {
-  const result = await apiRequest<{ token: string; user: any }>('/auth/login', {
+  const result = await apiRequest<{ token: string; user: UserProfile }>('/auth/login', {
     method: 'POST',
     body: data,
     skipAuth: true,
@@ -238,7 +247,7 @@ export async function loginUser(data: { identifier: string; password: string }) 
 }
 
 export async function registerUser(data: { name: string; email: string; password: string }) {
-  const result = await apiRequest<{ token: string; user: any }>('/auth/register', {
+  const result = await apiRequest<{ token: string; user: UserProfile }>('/auth/register', {
     method: 'POST',
     body: data,
     skipAuth: true,
@@ -253,7 +262,7 @@ export async function fetchCurrentUser() {
   const token = getAuthToken();
   if (!token) return null;
   try {
-    const data = await apiRequest<{ user: any }>('/auth/me', {
+    const data = await apiRequest<{ user: UserProfile }>('/auth/me', {
       fallbackError: 'Sessão inválida',
     });
     setStoredUser(data.user);
@@ -272,7 +281,7 @@ export async function fetchCurrentUser() {
 // ==========================================
 
 export async function fetchMonthlyReports(signal?: AbortSignal) {
-  return apiRequest('/reports/monthly', {
+  return apiRequest<MonthlyBalance[]>('/reports/monthly', {
     fallbackError: 'Falha ao buscar relatório mensal',
     signal,
   });
@@ -280,7 +289,7 @@ export async function fetchMonthlyReports(signal?: AbortSignal) {
 
 export async function fetchCategoryReports(month?: string, signal?: AbortSignal) {
   const path = month ? `/reports/by-category?month=${encodeURIComponent(month)}` : '/reports/by-category';
-  return apiRequest(path, {
+  return apiRequest<{ grandTotal: number; categories: Array<{ categoryId: string; categoryName: string; color?: string | null; total: number; count: number; percentage: number }> }>(path, {
     fallbackError: 'Falha ao buscar despesas por categoria',
     signal,
   });
@@ -291,7 +300,7 @@ export async function fetchCategoryReports(month?: string, signal?: AbortSignal)
 // ==========================================
 
 export async function fetchAccounts() {
-  return apiGetWithOfflineFallback<any[]>(
+  return apiGetWithOfflineFallback<Account[]>(
     '/accounts',
     'homemoney_offline_accounts',
     'Falha ao buscar contas/carteiras'
@@ -321,15 +330,15 @@ export async function createAccount(data: {
   initialBalance?: number;
   dueDay?: number | null;
 }) {
-  return apiRequest('/accounts', {
+  return apiRequest<Account>('/accounts', {
     method: 'POST',
     body: data,
     fallbackError: 'Falha ao criar carteira/poupança',
   });
 }
 
-export async function updateAccount(id: string, data: any) {
-  return apiRequest(`/accounts/${id}`, {
+export async function updateAccount(id: string, data: Record<string, unknown>) {
+  return apiRequest<Account>(`/accounts/${id}`, {
     method: 'PATCH',
     body: data,
     fallbackError: 'Falha ao atualizar carteira',
@@ -350,7 +359,7 @@ export async function deleteAccount(id: string) {
 
 export async function fetchCategories(includeArchived = false) {
   const path = includeArchived ? '/categories?includeArchived=true' : '/categories';
-  return apiGetWithOfflineFallback<any[]>(
+  return apiGetWithOfflineFallback<Category[]>(
     path,
     'homemoney_offline_categories',
     'Falha ao buscar categorias',
@@ -359,15 +368,15 @@ export async function fetchCategories(includeArchived = false) {
 }
 
 export async function createCategory(data: { name: string; icon?: string | null; color?: string | null; isIncome?: boolean }) {
-  return apiRequest('/categories', {
+  return apiRequest<Category>('/categories', {
     method: 'POST',
     body: data,
     fallbackError: 'Falha ao criar categoria',
   });
 }
 
-export async function updateCategory(id: string, data: any) {
-  return apiRequest(`/categories/${id}`, {
+export async function updateCategory(id: string, data: Record<string, unknown>) {
+  return apiRequest<Category>(`/categories/${id}`, {
     method: 'PATCH',
     body: data,
     fallbackError: 'Falha ao atualizar categoria',
@@ -388,7 +397,7 @@ export async function deleteCategory(id: string) {
 
 export async function fetchPeople(includeArchived = false) {
   const path = includeArchived ? '/people?includeArchived=true' : '/people';
-  return apiGetWithOfflineFallback<any[]>(
+  return apiGetWithOfflineFallback<Person[]>(
     path,
     'homemoney_offline_people',
     'Falha ao buscar contatos',
@@ -397,21 +406,21 @@ export async function fetchPeople(includeArchived = false) {
 }
 
 export async function fetchPersonPendingTransactions(personId: string) {
-  return apiRequest(`/people/${personId}/pending-transactions`, {
+  return apiRequest<Transaction[]>(`/people/${personId}/pending-transactions`, {
     fallbackError: 'Falha ao buscar transações pendentes do contato',
   });
 }
 
 export async function createPerson(data: { name: string; notes?: string | null }) {
-  return apiRequest('/people', {
+  return apiRequest<Person>('/people', {
     method: 'POST',
     body: data,
     fallbackError: 'Falha ao criar contato',
   });
 }
 
-export async function updatePerson(id: string, data: any) {
-  return apiRequest(`/people/${id}`, {
+export async function updatePerson(id: string, data: Record<string, unknown>) {
+  return apiRequest<Person>(`/people/${id}`, {
     method: 'PATCH',
     body: data,
     fallbackError: 'Falha ao atualizar contato',
@@ -432,7 +441,7 @@ export async function deletePerson(id: string) {
 
 export async function fetchPaymentMethods(includeArchived = false) {
   const path = includeArchived ? '/payment-methods?includeArchived=true' : '/payment-methods';
-  return apiGetWithOfflineFallback<any[]>(
+  return apiGetWithOfflineFallback<PaymentMethodItem[]>(
     path,
     'homemoney_offline_payment_methods',
     'Falha ao buscar métodos de pagamento',
@@ -441,15 +450,15 @@ export async function fetchPaymentMethods(includeArchived = false) {
 }
 
 export async function createPaymentMethod(data: { name: string; icon?: string | null }) {
-  return apiRequest('/payment-methods', {
+  return apiRequest<PaymentMethodItem>('/payment-methods', {
     method: 'POST',
     body: data,
     fallbackError: 'Falha ao criar método de pagamento',
   });
 }
 
-export async function updatePaymentMethod(id: string, data: any) {
-  return apiRequest(`/payment-methods/${id}`, {
+export async function updatePaymentMethod(id: string, data: Record<string, unknown>) {
+  return apiRequest<PaymentMethodItem>(`/payment-methods/${id}`, {
     method: 'PATCH',
     body: data,
     fallbackError: 'Falha ao atualizar método de pagamento',
@@ -491,23 +500,23 @@ export async function fetchTransactions(
   if (params?.personId) query.set('personId', params.personId);
   if (params?.paid !== undefined) query.set('paid', String(params.paid));
 
-  return apiRequest(`/transactions?${query.toString()}`, {
+  return apiRequest<Transaction[]>(`/transactions?${query.toString()}`, {
     fallbackError: 'Falha ao buscar transações',
     signal,
   });
 }
 
-export async function createTransaction(data: any) {
-  return apiRequest('/transactions', {
+export async function createTransaction(data: Record<string, unknown>) {
+  return apiRequest<Transaction | { message: string; groupId: string; transactions: Transaction[] }>('/transactions', {
     method: 'POST',
     body: data,
     fallbackError: 'Falha ao criar transação',
   });
 }
 
-export async function updateTransaction(id: string, data: any, scope?: InstallmentScope) {
+export async function updateTransaction(id: string, data: Record<string, unknown>, scope?: InstallmentScope) {
   const path = scope ? `/transactions/${id}?scope=${scope}` : `/transactions/${id}`;
-  return apiRequest(path, {
+  return apiRequest<Transaction>(path, {
     method: 'PATCH',
     body: { ...data, scope },
     fallbackError: 'Falha ao atualizar transação',
@@ -559,7 +568,7 @@ export async function updateUserProfile(data: {
   currentPassword?: string;
   newPassword?: string;
 }) {
-  const result = await apiRequest<{ token?: string; user?: any }>('/auth/profile', {
+  const result = await apiRequest<{ token?: string; user?: UserProfile }>('/auth/profile', {
     method: 'PATCH',
     body: data,
     fallbackError: 'Falha ao atualizar perfil',
@@ -586,7 +595,7 @@ export async function unlinkPerson(personId: string) {
 }
 
 export async function fetchContactInvites() {
-  return apiRequest('/invites', {
+  return apiRequest<{ received: ContactInvite[]; sent: ContactInvite[] }>('/invites', {
     fallbackError: 'Falha ao buscar convites de conexão',
   });
 }
@@ -709,7 +718,7 @@ export interface RecurringMetrics {
 }
 
 export interface RecurringResponse {
-  items: any[];
+  items: RecurringTransaction[];
   metrics: RecurringMetrics;
 }
 
@@ -720,16 +729,16 @@ export async function fetchRecurringTransactions(status?: string): Promise<Recur
   });
 }
 
-export async function createRecurringTransaction(data: any) {
-  return apiRequest('/recurring', {
+export async function createRecurringTransaction(data: Record<string, unknown>) {
+  return apiRequest<RecurringTransaction>('/recurring', {
     method: 'POST',
     body: data,
     fallbackError: 'Falha ao criar recorrência',
   });
 }
 
-export async function updateRecurringTransaction(id: string, data: any) {
-  return apiRequest(`/recurring/${id}`, {
+export async function updateRecurringTransaction(id: string, data: Record<string, unknown>) {
+  return apiRequest<RecurringTransaction>(`/recurring/${id}`, {
     method: 'PUT',
     body: data,
     fallbackError: 'Falha ao atualizar recorrência',
@@ -755,7 +764,7 @@ export async function generateRecurringForMonth(month: string) {
     message: string;
     createdCount: number;
     skippedCount: number;
-    transactions: any[];
+    transactions: Transaction[];
   }>('/recurring/generate-month', {
     method: 'POST',
     body: { month },

@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import {
   Wallet,
   TrendingUp,
-  TrendingDown,
   Scale,
   Plus,
   Search,
@@ -28,18 +27,13 @@ import {
   ChevronDown,
   Menu,
   X,
-  CalendarDays,
   Settings,
   PiggyBank,
-  LogIn,
   LogOut,
-  FolderOpen,
   UserCheck,
   BellRing,
   Sparkles,
   History,
-  Eye,
-  EyeOff,
   ArrowRight,
   FlaskConical,
   CalendarClock,
@@ -68,10 +62,11 @@ import {
   formatMonthYearLabel,
   getAdjacentMonthKey,
   formatDateBRL,
-  formatDateBRLShort,
   formatBRL,
   type InstallmentScope,
 } from '../lib/api';
+import { BalanceView } from '../components/BalanceView';
+import { WalletsView } from '../components/WalletsView';
 import { TransactionModal } from '../components/TransactionModal';
 import { SettleModal } from '../components/SettleModal';
 import { ManagerView } from '../components/ManagerView';
@@ -859,25 +854,6 @@ export default function HomePage() {
       net: (totalIncomeCents - totalExpenseCents) / 100,
     };
   }, [filteredTransactions]);
-
-  // Resumo do balanço financeiro consolidado
-  const balanceSummary = useMemo(() => {
-    let totalIncomeCents = 0;
-    let totalExpenseCents = 0;
-    for (const m of monthlyReports) {
-      totalIncomeCents += Math.round((m.totalIncome || 0) * 100);
-      totalExpenseCents += Math.round((m.totalExpense || 0) * 100);
-    }
-    const lastAccumulated =
-      monthlyReports.length > 0 ? monthlyReports[monthlyReports.length - 1].accumulatedBalance : 0;
-    return {
-      monthCount: monthlyReports.length,
-      totalIncome: totalIncomeCents / 100,
-      totalExpense: totalExpenseCents / 100,
-      netBalance: (totalIncomeCents - totalExpenseCents) / 100,
-      lastAccumulated,
-    };
-  }, [monthlyReports]);
 
   const pendingExpensesCount = useMemo(
     () => transactions.filter((t) => !t.paid && (t.type === 'EXPENSE' || t.type === 'REIMBURSEMENT')).length,
@@ -2439,92 +2415,11 @@ export default function HomePage() {
           {/* TAB 3: Balanço Histórico */}
           {/* ========================================================================= */}
           {activeTab === 'BALANCE' && (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 overflow-hidden shadow-sm">
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Balanço Financeiro Consolidado</h3>
-              </div>
-              <div className="overflow-x-auto w-full max-w-full">
-                <table className="w-full text-left text-sm min-w-[550px]">
-                  <thead className="bg-slate-50 dark:bg-slate-900/80 text-xs font-semibold uppercase text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="py-3.5 px-4">Mês/Ano</th>
-                      <th className="py-3.5 px-4 text-right">Total Receitas</th>
-                      <th className="py-3.5 px-4 text-right">Total Despesas</th>
-                      <th className="py-3.5 px-4 text-right">Saldo do Mês</th>
-                      <th className="py-3.5 px-4 text-right">Saldo Acumulado</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/60 font-mono">
-                    {monthlyReports.map((m) => (
-                      <tr
-                        key={m.month}
-                        className={`hover:bg-slate-50 dark:hover:bg-slate-800/30 transition ${
-                          m.month === selectedMonth ? 'bg-emerald-500/5' : ''
-                        }`}
-                      >
-                        <td className="py-3.5 px-4 font-sans font-semibold text-slate-900 dark:text-white">{formatMonthYearLabel(m.month)}</td>
-                        <td className="py-3.5 px-4 text-right text-emerald-600 dark:text-emerald-400">{formatBRL(m.totalIncome)}</td>
-                        <td className="py-3.5 px-4 text-right text-rose-500">{formatBRL(m.totalExpense)}</td>
-                        <td
-                          className={`py-3.5 px-4 text-right font-bold ${
-                            m.netBalance >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
-                          }`}
-                        >
-                          {formatBRL(m.netBalance)}
-                        </td>
-                        <td
-                          className={`py-3.5 px-4 text-right font-bold ${
-                            m.accumulatedBalance >= 0 ? 'text-slate-900 dark:text-slate-200' : 'text-rose-500'
-                          }`}
-                        >
-                          {formatBRL(m.accumulatedBalance)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  {/* Linha de Total Consolidado do Balanço Histórico */}
-                  <tfoot className="border-t-2 border-slate-300 dark:border-slate-700 bg-slate-50/95 dark:bg-slate-900/95 font-mono text-xs">
-                    <tr>
-                      <td className="py-3.5 px-4 font-sans font-bold text-slate-900 dark:text-white">
-                        <div className="flex items-center gap-2">
-                          <span className="uppercase text-[11px] font-bold text-slate-500 dark:text-slate-400 tracking-wider">
-                            TOTAL HISTÓRICO
-                          </span>
-                          <span className="text-[11px] font-normal text-slate-500">
-                            ({balanceSummary.monthCount}{' '}
-                            {balanceSummary.monthCount === 1 ? 'mês' : 'meses'})
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-bold text-emerald-600 dark:text-emerald-400">
-                        {formatBRL(balanceSummary.totalIncome)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-bold text-rose-500">
-                        {formatBRL(balanceSummary.totalExpense)}
-                      </td>
-                      <td
-                        className={`py-3.5 px-4 text-right font-bold ${
-                          balanceSummary.netBalance >= 0
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-500'
-                        }`}
-                      >
-                        {formatBRL(balanceSummary.netBalance)}
-                      </td>
-                      <td
-                        className={`py-3.5 px-4 text-right font-bold ${
-                          balanceSummary.lastAccumulated >= 0
-                            ? 'text-slate-900 dark:text-slate-100'
-                            : 'text-rose-500'
-                        }`}
-                      >
-                        {formatBRL(balanceSummary.lastAccumulated)}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            </div>
+            <BalanceView
+              monthlyReports={monthlyReports}
+              selectedMonth={selectedMonth}
+              formatBRL={formatBRL}
+            />
           )}
 
           {/* ========================================================================= */}
@@ -2553,198 +2448,24 @@ export default function HomePage() {
           {/* TAB 5: Carteiras & Poupanças */}
           {/* ========================================================================= */}
           {activeTab === 'WALLETS' && (
-            <div className="space-y-6">
-              {/* Header Card */}
-              <div className="p-5 rounded-2xl bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <PiggyBank className="w-6 h-6 text-emerald-500" />
-                    Gestão de Carteiras & Poupanças
-                  </h3>
-                </div>
-                <div className="flex items-center gap-2 self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => setShowWalletKPIs(!showWalletKPIs)}
-                    className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition flex items-center gap-2 cursor-pointer shadow-xs"
-                  >
-                    {showWalletKPIs ? (
-                      <EyeOff className="w-3.5 h-3.5 text-slate-400" />
-                    ) : (
-                      <Eye className="w-3.5 h-3.5 text-emerald-500" />
-                    )}
-                    <span>{showWalletKPIs ? 'Ocultar Resumo' : 'Exibir Resumo de Saldos'}</span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                        showWalletKPIs ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setWalletToEdit(null);
-                      setIsWalletModalOpen(true);
-                    }}
-                    className="px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-white dark:text-slate-950 shadow-md shadow-emerald-500/20 transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4 stroke-[3]" />
-                    Nova Carteira / Poupança
-                  </button>
-                </div>
-              </div>
-
-              {/* Summary KPIs: Colapsável via Toggle */}
-              {showWalletKPIs && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-in fade-in duration-150">
-                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 shadow-sm">
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Saldo Total Consolidado
-                    </span>
-                    <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                      {formatBRL(accounts.reduce((sum, a) => sum + (a.currentBalance || 0), 0))}
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-1 block">
-                      {accounts.length} carteiras/poupanças cadastradas
-                    </span>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 shadow-sm">
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Contas Correntes
-                    </span>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white mt-1">
-                      {formatBRL(
-                        accounts
-                          .filter((a) => a.type === 'CHECKING')
-                          .reduce((sum, a) => sum + (a.currentBalance || 0), 0)
-                      )}
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-1 block">
-                      {accounts.filter((a) => a.type === 'CHECKING').length} contas principais
-                    </span>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 shadow-sm">
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Poupanças & Caixinhas
-                    </span>
-                    <div className="text-xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
-                      {formatBRL(
-                        accounts
-                          .filter((a) => a.type === 'SAVINGS')
-                          .reduce((sum, a) => sum + (a.currentBalance || 0), 0)
-                      )}
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-1 block">
-                      {accounts.filter((a) => a.type === 'SAVINGS').length} caixinhas ativas
-                    </span>
-                  </div>
-
-                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 shadow-sm">
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Dinheiro & Outros
-                    </span>
-                    <div className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-1">
-                      {formatBRL(
-                        accounts
-                          .filter((a) => a.type === 'WALLET' || a.type === 'INVESTMENT')
-                          .reduce((sum, a) => sum + (a.currentBalance || 0), 0)
-                      )}
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-1 block">
-                      Carteiras físicas e investimentos
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {/* Wallets Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {accounts.map((acc) => (
-                  <div
-                    key={acc.id}
-                    className="p-5 rounded-2xl bg-white dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm hover:border-emerald-500/50 transition group"
-                  >
-                    <div className="flex items-start justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center font-bold">
-                          {acc.type === 'SAVINGS' ? (
-                            <PiggyBank className="w-5 h-5" />
-                          ) : acc.type === 'CHECKING' ? (
-                            <CreditCard className="w-5 h-5" />
-                          ) : (
-                            <Wallet className="w-5 h-5" />
-                          )}
-                        </div>
-                        <div>
-                          <h4 className="text-base font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition">
-                            {acc.name}
-                          </h4>
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-medium">
-                            {acc.type === 'SAVINGS'
-                              ? 'Poupança / Caixinha'
-                              : acc.type === 'CHECKING'
-                              ? 'Conta Principal'
-                              : acc.type === 'INVESTMENT'
-                              ? 'Investimento'
-                              : 'Carteira Física'}
-                          </span>
-                          {acc.dueDay && acc.type === 'CHECKING' && (
-                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 font-medium">
-                              Vence dia {acc.dueDay}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 rounded-xl border border-slate-200 dark:border-slate-800/80 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-                          Saldo Atual:
-                        </span>
-                        <span
-                          className={`text-lg font-bold ${
-                            acc.currentBalance >= 0
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-500'
-                          }`}
-                        >
-                          {formatBRL(acc.currentBalance)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-200/50 dark:border-slate-800/50">
-                        <span>Saldo inicial cadastrado:</span>
-                        <span>{formatBRL(acc.initialBalance || 0)}</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        onClick={() => {
-                          setAccountFilter(acc.id);
-                          setActiveTab('TRANSACTIONS');
-                        }}
-                        className="flex-1 py-2 px-3 rounded-xl text-xs font-semibold bg-emerald-500/10 hover:bg-emerald-500 hover:text-white dark:hover:text-slate-950 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 transition text-center shadow-sm"
-                      >
-                        Ver Transações
-                      </button>
-                      <button
-                        onClick={() => {
-                          setWalletToEdit(acc);
-                          setIsWalletModalOpen(true);
-                        }}
-                        className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                        title="Configurar Carteira"
-                      >
-                        <Settings className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <WalletsView
+              accounts={accounts}
+              showWalletKPIs={showWalletKPIs}
+              onToggleWalletKPIs={() => setShowWalletKPIs(!showWalletKPIs)}
+              onCreateWallet={() => {
+                setWalletToEdit(null);
+                setIsWalletModalOpen(true);
+              }}
+              onEditWallet={(acc) => {
+                setWalletToEdit(acc);
+                setIsWalletModalOpen(true);
+              }}
+              onViewTransactions={(accId) => {
+                setAccountFilter(accId);
+                setActiveTab('TRANSACTIONS');
+              }}
+              formatBRL={formatBRL}
+            />
           )}
 
           {/* ========================================================================= */}

@@ -941,10 +941,38 @@ export interface AndroidBridgeStatus {
   isPermissionGranted: boolean;
 }
 
+interface AndroidNotificationBridgeApi {
+  isNotificationAccessGranted?: () => boolean;
+  openNotificationSettings?: () => void;
+  checkNotificationsNow?: () => void;
+  getPendingNotificationsJson?: () => string;
+  consumePendingOpenReconciliation?: () => boolean;
+  requestPostNotificationPermission?: () => void;
+  ackPendingNotifications?: (idsJson: string) => void;
+  ackDismissedNotifications?: (idsJson: string) => void;
+  postTransferNotification?: (sender: string, amount: string, description: string, id: string) => void;
+}
+
+export interface IncomingAndroidNotificationItem {
+  id?: string;
+  bank?: string;
+  title?: string;
+  text?: string;
+  date?: string;
+  time?: string;
+}
+
+function getAndroidBridge(): AndroidNotificationBridgeApi | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as Window & { AndroidNotificationBridge?: AndroidNotificationBridgeApi };
+  return win.AndroidNotificationBridge || null;
+}
+
 export function getAndroidBridgeStatus(): AndroidBridgeStatus {
-  if (typeof window !== 'undefined' && (window as any).AndroidNotificationBridge) {
+  const bridge = getAndroidBridge();
+  if (bridge) {
     try {
-      const granted = Boolean((window as any).AndroidNotificationBridge.isNotificationAccessGranted());
+      const granted = Boolean(bridge.isNotificationAccessGranted?.());
       return { isAvailable: true, isPermissionGranted: granted };
     } catch {
       return { isAvailable: true, isPermissionGranted: false };
@@ -954,9 +982,10 @@ export function getAndroidBridgeStatus(): AndroidBridgeStatus {
 }
 
 export function openAndroidNotificationSettings(): boolean {
-  if (typeof window !== 'undefined' && (window as any).AndroidNotificationBridge) {
+  const bridge = getAndroidBridge();
+  if (bridge?.openNotificationSettings) {
     try {
-      (window as any).AndroidNotificationBridge.openNotificationSettings();
+      bridge.openNotificationSettings();
       return true;
     } catch {
       return false;
@@ -966,16 +995,17 @@ export function openAndroidNotificationSettings(): boolean {
 }
 
 export function triggerAndroidNotificationCheck(): boolean {
-  if (typeof window !== 'undefined' && (window as any).AndroidNotificationBridge) {
+  const bridge = getAndroidBridge();
+  if (bridge) {
     try {
-      if (typeof (window as any).AndroidNotificationBridge.checkNotificationsNow === 'function') {
-        (window as any).AndroidNotificationBridge.checkNotificationsNow();
-      }
-      if (typeof (window as any).AndroidNotificationBridge.getPendingNotificationsJson === 'function') {
-        const directJson = (window as any).AndroidNotificationBridge.getPendingNotificationsJson();
+      bridge.checkNotificationsNow?.();
+      if (typeof bridge.getPendingNotificationsJson === 'function') {
+        const directJson = bridge.getPendingNotificationsJson();
         if (directJson && directJson !== '[]') {
           const parsed = JSON.parse(directJson);
-          processIncomingAndroidNotificationItems(parsed);
+          if (Array.isArray(parsed)) {
+            processIncomingAndroidNotificationItems(parsed);
+          }
         }
       }
       return true;
@@ -987,27 +1017,28 @@ export function triggerAndroidNotificationCheck(): boolean {
 }
 
 export function checkAndroidPendingReconciliation(): boolean {
-  if (typeof window !== 'undefined' && (window as any).AndroidNotificationBridge) {
+  const bridge = getAndroidBridge();
+  if (bridge?.consumePendingOpenReconciliation) {
     try {
-      if (typeof (window as any).AndroidNotificationBridge.consumePendingOpenReconciliation === 'function') {
-        return Boolean((window as any).AndroidNotificationBridge.consumePendingOpenReconciliation());
-      }
+      return Boolean(bridge.consumePendingOpenReconciliation());
     } catch {}
   }
   return false;
 }
 
 export function requestAndroidNotificationPermission(): void {
-  if (typeof window !== 'undefined' && (window as any).AndroidNotificationBridge) {
+  const bridge = getAndroidBridge();
+  if (bridge?.requestPostNotificationPermission) {
     try {
-      if (typeof (window as any).AndroidNotificationBridge.requestPostNotificationPermission === 'function') {
-        (window as any).AndroidNotificationBridge.requestPostNotificationPermission();
-      }
+      bridge.requestPostNotificationPermission();
     } catch {}
   }
 }
 
-function createFallbackBankNotification(item: any, status: 'PENDING' | 'DISMISSED'): BankNotification | null {
+function createFallbackBankNotification(
+  item: IncomingAndroidNotificationItem,
+  status: 'PENDING' | 'DISMISSED'
+): BankNotification | null {
   const bank = (item.bank as BankNotification['bank']) || 'Nubank';
   const bankRule = BANK_RULES.find((b) => b.bank === bank) || BANK_RULES[0];
   const now = new Date();
@@ -1048,7 +1079,7 @@ function createFallbackBankNotification(item: any, status: 'PENDING' | 'DISMISSE
   };
 }
 
-export function processIncomingAndroidNotificationItems(items: any[]) {
+export function processIncomingAndroidNotificationItems(items: IncomingAndroidNotificationItem[]) {
   if (!Array.isArray(items) || items.length === 0) return;
 
   const current = getStoredNotifications();
@@ -1141,9 +1172,9 @@ export function processIncomingAndroidNotificationItems(items: any[]) {
 
   // Confirma (ACK) no lado nativo Android para remover com segurança da fila pendente
   try {
-    const bridge = (window as any).AndroidNotificationBridge;
-    const processedIds = items.map((it) => it?.id).filter(Boolean);
-    if (bridge && typeof bridge.ackPendingNotifications === 'function' && processedIds.length > 0) {
+    const bridge = getAndroidBridge();
+    const processedIds = items.map((it) => it?.id).filter((id): id is string => Boolean(id));
+    if (bridge?.ackPendingNotifications && processedIds.length > 0) {
       bridge.ackPendingNotifications(JSON.stringify(processedIds));
     }
   } catch {}
@@ -1153,26 +1184,26 @@ export function processIncomingAndroidNotificationItems(items: any[]) {
 // Ouvinte do Evento Nativo do Android (Capacitor Bridge)
 // ============================================================================
 if (typeof window !== 'undefined') {
-  window.addEventListener('homemoney_android_notifications', (e: any) => {
+  window.addEventListener('homemoney_android_notifications', (e: Event) => {
     try {
-      const raw = e.detail;
+      const raw = (e as CustomEvent<unknown>).detail;
       const parsedArray = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (Array.isArray(parsedArray)) {
-        processIncomingAndroidNotificationItems(parsedArray);
+        processIncomingAndroidNotificationItems(parsedArray as IncomingAndroidNotificationItem[]);
       }
     } catch (err) {
       console.error('Erro ao processar notificações do Android:', err);
     }
   });
 
-  window.addEventListener('homemoney_android_dismissed_notifications', (e: any) => {
+  window.addEventListener('homemoney_android_dismissed_notifications', (e: Event) => {
     try {
-      const raw = e.detail;
+      const raw = (e as CustomEvent<unknown>).detail;
       const parsedArray = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (Array.isArray(parsedArray)) {
         const current = getStoredNotifications();
         const processedIds: string[] = [];
-        for (const item of parsedArray) {
+        for (const item of parsedArray as IncomingAndroidNotificationItem[]) {
           const text = item.text || '';
           const notifId = item.id;
           if (notifId) processedIds.push(notifId);
@@ -1195,8 +1226,8 @@ if (typeof window !== 'undefined') {
             }
           }
         }
-        const bridge = (window as any).AndroidNotificationBridge;
-        if (bridge && typeof bridge.ackDismissedNotifications === 'function' && processedIds.length > 0) {
+        const bridge = getAndroidBridge();
+        if (bridge?.ackDismissedNotifications && processedIds.length > 0) {
           bridge.ackDismissedNotifications(JSON.stringify(processedIds));
         }
         window.dispatchEvent(new Event('homemoney_queue_updated'));
