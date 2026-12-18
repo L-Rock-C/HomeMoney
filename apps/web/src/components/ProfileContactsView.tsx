@@ -86,14 +86,6 @@ export function ProfileContactsView({
 
   // Invites state
   const [invites, setInvites] = useState<{ received: any[]; sent: any[] }>({ received: [], sent: [] });
-  const [invitesLoading, setInvitesLoading] = useState(false);
-
-  // Link Modal state
-  const [linkingPerson, setLinkingPerson] = useState<any | null>(null);
-  const [linkEmail, setLinkEmail] = useState('');
-  const [linkLoading, setLinkLoading] = useState(false);
-  const [linkError, setLinkError] = useState('');
-  const [linkSuccess, setLinkSuccess] = useState('');
 
   // Contact Modal state (Unified for Create & Edit)
   const [isContactModalOpen, setIsContactModalOpen] = useState(false);
@@ -208,13 +200,10 @@ export function ProfileContactsView({
   // Load invites
   const loadInvites = async () => {
     try {
-      setInvitesLoading(true);
       const data = await fetchContactInvites();
       setInvites(data);
-    } catch (e) {
+    } catch {
       // non-fatal
-    } finally {
-      setInvitesLoading(false);
     }
   };
 
@@ -298,35 +287,6 @@ export function ProfileContactsView({
       setProfileMsg({ type: 'error', text: err.message || 'Falha ao atualizar perfil.' });
     } finally {
       setProfileLoading(false);
-    }
-  };
-
-  // Handle Link Contact to Real User
-  const handleLinkSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!linkingPerson) return;
-    setLinkError('');
-    setLinkSuccess('');
-    setLinkLoading(true);
-
-    try {
-      if (!linkEmail.trim() || !linkEmail.includes('@')) {
-        throw new Error('Informe um e-mail válido para vincular.');
-      }
-
-      const res = await linkPersonToUser(linkingPerson.id, linkEmail.trim());
-      setLinkSuccess(res.message || 'Contato vinculado com sucesso!');
-      onRefreshData();
-      loadInvites();
-      setTimeout(() => {
-        setLinkingPerson(null);
-        setLinkEmail('');
-        setLinkSuccess('');
-      }, 1200);
-    } catch (err: any) {
-      setLinkError(err.message || 'Não foi possível vincular o contato.');
-    } finally {
-      setLinkLoading(false);
     }
   };
 
@@ -485,7 +445,7 @@ export function ProfileContactsView({
           <div className="min-w-0 truncate">
             <div className="flex items-center gap-2">
               <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white truncate">
-                {currentUser?.name || 'Lucas'}
+                {currentUser?.name || 'Usuário'}
               </h2>
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 shrink-0">
                 Conta Ativa
@@ -1126,7 +1086,7 @@ export function ProfileContactsView({
                     </div>
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Esta foto ficará visível publicamente para você e contatos com vínculo aceito (ex: Letícia verá sua foto e você a dela).
+                      Esta foto ficará visível para você e contatos com vínculo aceito no HomeMoney.
                     </p>
                   </div>
                 </div>
@@ -1396,89 +1356,6 @@ export function ProfileContactsView({
                   : `Excluir Definitivamente (${dangerPreview.count} transações)`}
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* MODAL: Vincular Contato a Usuário Real */}
-      {/* ========================================================================= */}
-      {linkingPerson && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                  <Link2 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Vincular a Usuário Real
-                  </h4>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Contato: <strong className="text-emerald-600 dark:text-emerald-400">{linkingPerson.name}</strong>
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setLinkingPerson(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Digite o e-mail cadastrado desse usuário no HomeMoney. Assim que conectado, despesas e reembolsos poderão ser sincronizados entre ambas as contas.
-            </p>
-
-            {linkError && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-400 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 min-w-4" />
-                <span>{linkError}</span>
-              </div>
-            )}
-
-            {linkSuccess && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 min-w-4" />
-                <span>{linkSuccess}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleLinkSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  E-mail do Usuário Real
-                </label>
-                <input
-                  type="email"
-                  value={linkEmail}
-                  onChange={(e) => setLinkEmail(e.target.value)}
-                  placeholder="ex: lele@homemoney.com"
-                  required
-                  autoFocus
-                  className="w-full px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setLinkingPerson(null)}
-                  className="px-4 py-2 text-xs font-semibold rounded-xl text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={linkLoading}
-                  className="px-5 py-2 text-xs font-bold rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 shadow-md shadow-emerald-500/20 disabled:opacity-50"
-                >
-                  {linkLoading ? 'Vinculando...' : 'Confirmar Vínculo'}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

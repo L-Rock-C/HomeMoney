@@ -2,16 +2,11 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
-  TrendingUp,
-  TrendingDown,
-  Scale,
   PieChart,
-  BarChart3,
-  HelpCircle,
   ChevronLeft,
   ChevronRight,
-  Calendar,
 } from 'lucide-react';
+import { getCurrentMonthKey, MONTH_NAMES_SHORT } from '../lib/api';
 
 interface CategoryItem {
   categoryId: string;
@@ -231,7 +226,7 @@ export function MonthlyBarChart({
   const hasInitializedScroll = useRef(false);
 
   const now = new Date();
-  const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const currentMonthKey = getCurrentMonthKey();
 
   // Gera a lista contínua de meses da primeira transação até a última registrada (incluindo o mês corrente)
   const continuousReports = useMemo(() => {
@@ -336,9 +331,10 @@ export function MonthlyBarChart({
   const formatMonthLabel = (m: string) => {
     const parts = m.split('-');
     if (parts.length < 2) return m;
-    const monthsNames = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
     const idx = parseInt(parts[1], 10) - 1;
-    return `${monthsNames[idx] || parts[1]}/${parts[0].slice(2)}`;
+    const shortName = MONTH_NAMES_SHORT[idx];
+    const label = shortName ? shortName.charAt(0).toUpperCase() + shortName.slice(1) : parts[1];
+    return `${label}/${parts[0].slice(2)}`;
   };
 
   return (

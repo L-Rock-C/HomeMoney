@@ -19,7 +19,7 @@ import {
   ShieldAlert,
   Ban,
 } from 'lucide-react';
-import { simulateTransferNotification } from '../lib/api';
+import { simulateTransferNotification, getTodayDateString } from '../lib/api';
 import {
   processIncomingAndroidNotificationItems,
   getPendingQueue,
@@ -50,16 +50,14 @@ export function DevSimulatorView({
       id: 'init',
       timestamp: new Date().toLocaleTimeString('pt-BR'),
       type: 'info',
-      message: 'Painel de Simulação iniciado para o perfil de Lucas.',
+      message: 'Painel de Simulação (Ambiente de Desenvolvimento) iniciado.',
     },
   ]);
 
   // Bank simulation states
   const [bankType, setBankType] = useState<SupportedBank>('Nubank');
   const [bankAmount, setBankAmount] = useState('85,50');
-  const [bankSender, setBankSender] = useState('Letícia Lima');
-  const [bankMethod, setBankMethod] = useState<'Pix' | 'Crédito'>('Pix');
-  const [isBankIncoming, setIsBankIncoming] = useState(true);
+  const [bankSender, setBankSender] = useState('Maria Silva');
 
   // Transfer simulation states
   const [transferDesc, setTransferDesc] = useState('Almoço de domingo no restaurante');
@@ -101,7 +99,7 @@ export function DevSimulatorView({
       if (preset === 'nubank_pix') {
         bank = 'Nubank';
         title = 'Transferência recebida';
-        text = 'Você recebeu uma transferência de R$ 50,00 de Letícia Lima de Lucena Viana.';
+        text = 'Você recebeu uma transferência de R$ 50,00 de Maria Silva.';
       } else if (preset === 'nubank_cartao') {
         bank = 'Nubank';
         title = 'Compra aprovada';
@@ -121,7 +119,7 @@ export function DevSimulatorView({
       } else if (preset === 'blocked_loan') {
         bank = 'Nubank';
         title = 'Nubank • Empréstimo';
-        text = 'Lucas, você tem um empréstimo de R$ 15.000,00 pré-aprovado! Simule agora no app.';
+        text = 'Você tem um empréstimo de R$ 15.000,00 pré-aprovado! Simule agora no app.';
         isBlockedScenario = true;
         blockedReason = 'Sugestão de empréstimo não é transação financeira';
       } else if (preset === 'blocked_whatsapp') {
@@ -143,14 +141,8 @@ export function DevSimulatorView({
         isBlockedScenario = true;
         blockedReason = 'Ajuste de limite não é transação financeira';
       } else {
-        const valStr = bankAmount.replace(',', '.');
-        if (isBankIncoming) {
-          text = `Você recebeu uma transferência de R$ ${bankAmount} de ${bankSender} no Pix.`;
-          title = `${bank}: Pix Recebido`;
-        } else {
-          text = `Você transferiu R$ ${bankAmount} para ${bankSender} no Pix.`;
-          title = `${bank}: Pix Enviado`;
-        }
+        text = `Você recebeu uma transferência de R$ ${bankAmount} de ${bankSender} no Pix.`;
+        title = `${bank}: Pix Recebido`;
       }
 
       if (preset === 'blocked_whatsapp') {
@@ -166,7 +158,7 @@ export function DevSimulatorView({
         bank,
         title,
         text,
-        date: new Date().toISOString().split('T')[0],
+        date: getTodayDateString(),
         time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
       };
 
@@ -203,7 +195,7 @@ export function DevSimulatorView({
       });
 
       addLog(
-        `Transferência simulada (${direction === 'INCOMING' ? 'Recebida de Letícia' : 'Enviada para Letícia'}): ${formatBRL(
+        `Transferência simulada (${direction === 'INCOMING' ? 'Recebida' : 'Enviada'}): ${formatBRL(
           numAmount
         )} - "${transferDesc}"`,
         'success'
@@ -239,7 +231,7 @@ export function DevSimulatorView({
       try {
         if (typeof (window as any).AndroidNotificationBridge.postTransferNotification === 'function') {
           (window as any).AndroidNotificationBridge.postTransferNotification(
-            'Letícia Lima (Simulação)',
+            'Contato (Simulação)',
             formatBRL(parseBRLAmount(transferAmount) || 65),
             transferDesc,
             `test_${Date.now()}`
@@ -274,7 +266,7 @@ export function DevSimulatorView({
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Dispare eventos, simule transferências com Letícia, teste a fila bancária e gerencie o cache.
+              Dispare eventos, simule transferências entre contas, teste a fila bancária e gerencie o cache.
             </p>
           </div>
         </div>
@@ -340,7 +332,7 @@ export function DevSimulatorView({
                 className="py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white dark:text-slate-950 text-xs font-bold shadow-md shadow-emerald-500/20 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 <Zap className="w-4 h-4" />
-                Letícia Envia para Lucas (Receber)
+                Contato Envia para Você (Receber)
               </button>
 
               <button
@@ -350,7 +342,7 @@ export function DevSimulatorView({
                 className="py-2.5 px-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
-                Lucas Envia para Letícia (Cobrar)
+                Você Envia para Contato (Cobrar)
               </button>
             </div>
 

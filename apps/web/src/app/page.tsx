@@ -74,11 +74,9 @@ import {
 } from '../lib/api';
 import { TransactionModal } from '../components/TransactionModal';
 import { SettleModal } from '../components/SettleModal';
-import { ManagerModal } from '../components/ManagerModal';
 import { ManagerView } from '../components/ManagerView';
 import { WalletModal } from '../components/WalletModal';
 import { ReconciliationQueueModal } from '../components/ReconciliationQueueModal';
-import { NotificationHistoryModal } from '../components/NotificationHistoryModal';
 import { NotificationHistoryView } from '../components/NotificationHistoryView';
 import { ProfileContactsView } from '../components/ProfileContactsView';
 import { TransferRecognitionModal } from '../components/TransferRecognitionModal';
@@ -91,6 +89,7 @@ import { RecurringModal } from '../components/RecurringModal';
 import { HomeMoneyLogo } from '../components/HomeMoneyLogo';
 import { CategoryDonutChart, MonthlyBarChart } from '../components/FinanceCharts';
 import { SelectDropdown } from '../components/ui/FormControls';
+import { applyThemeToDocument, getNextTheme, type ThemeMode } from '../lib/theme';
 import {
   BankNotification,
   getPendingQueue,
@@ -164,12 +163,10 @@ function clearAppCache(userId?: string) {
   } catch {}
 }
 
-// Verifica se o usuário logado é o perfil especial (Lucas) com acesso ao Simulador
+// Simulador de desenvolvimento habilitado apenas fora de produção
 export const isSpecialDevUser = (user: any) => {
-  if (!user) return false;
-  const email = (user.email || '').toLowerCase().trim();
-  const name = (user.name || '').toLowerCase().trim();
-  return email === 'lucas@homemoney.com' || name.startsWith('lucas');
+  if (process.env.NODE_ENV === 'production') return false;
+  return Boolean(user);
 };
 
 export default function HomePage() {
@@ -252,8 +249,6 @@ export default function HomePage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [transactionToEdit, setTransactionToEdit] = useState<any | null>(null);
   const [settlePerson, setSettlePerson] = useState<any | null>(null);
-  const [isManagerOpen, setIsManagerOpen] = useState(false);
-  const [managerSection, setManagerSection] = useState<'CATEGORIES' | 'PAYMENTS' | 'THEMES'>('CATEGORIES');
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
   const [walletToEdit, setWalletToEdit] = useState<any | null>(null);
   const [isRecurringModalOpen, setIsRecurringModalOpen] = useState(false);
@@ -263,7 +258,6 @@ export default function HomePage() {
   const [pendingQueue, setPendingQueue] = useState<BankNotification[]>([]);
   const [dismissedCount, setDismissedCount] = useState(0);
   const [isQueueModalOpen, setIsQueueModalOpen] = useState(false);
-  const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [isCheckingNotifications, setIsCheckingNotifications] = useState(false);
   const [checkFeedback, setCheckFeedback] = useState<string | null>(null);
 
@@ -479,24 +473,13 @@ export default function HomePage() {
     router.push('/login');
   };
 
-  function applyTheme(newTheme: 'light' | 'dark' | 'aero') {
+  function applyTheme(newTheme: ThemeMode) {
     setTheme(newTheme);
-    localStorage.setItem('homemoney-theme', newTheme);
-    document.documentElement.classList.remove('dark', 'theme-aero');
-    if (newTheme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else if (newTheme === 'aero') {
-      document.documentElement.classList.add('theme-aero');
-      const savedWp = localStorage.getItem('homemoney-aero-wallpaper') || 'aero-blue';
-      const url = savedWp === 'aero-waves' ? '/wallpapers/aero-waves.jpg' : savedWp === 'aero-flora' ? '/wallpapers/aero-flora.jpg' : savedWp === 'aero-sky' ? '/wallpapers/aero-sky.png' : savedWp === 'aero-teal' ? '/wallpapers/aero-teal.png' : '/wallpapers/aero-blue.jpg';
-      document.documentElement.style.setProperty('--aero-bg-image', `url('${url}')`);
-    }
+    applyThemeToDocument(newTheme);
   }
 
   function toggleTheme() {
-    const order: ('light' | 'dark' | 'aero')[] = ['light', 'dark', 'aero'];
-    const nextIdx = (order.indexOf(theme) + 1) % order.length;
-    applyTheme(order[nextIdx]);
+    applyTheme(getNextTheme(theme));
   }
 
   // Load Initial Data (com persistência em cache por usuário e preservação de filtro)
@@ -1367,7 +1350,7 @@ export default function HomePage() {
               {!sidebarCollapsed && (
                 <div className="truncate text-left">
                   <span className="text-xs font-semibold text-slate-900 dark:text-white block truncate">
-                    {currentUser?.name || 'Lucas'}
+                    {currentUser?.name || 'Usuário'}
                   </span>
                   <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
                     {currentUser?.email || 'lucas@homemoney.com'}
@@ -1929,7 +1912,7 @@ export default function HomePage() {
                           <div>
                             <div className="text-sm font-semibold text-slate-900 dark:text-white">{p.name}</div>
                             <div className="text-xs text-amber-600 dark:text-amber-400 font-semibold">
-                              Deve para Lucas: {formatBRL(p.toReceive)}
+                              Deve para você: {formatBRL(p.toReceive)}
                             </div>
                           </div>
                           <button
@@ -2798,7 +2781,7 @@ export default function HomePage() {
               categories={categories}
               paymentMethods={paymentMethods}
               onRefreshData={loadInitialData}
-              initialSection={managerSection}
+              initialSection="CATEGORIES"
               currentTheme={theme}
               onThemeChange={applyTheme}
             />
@@ -2848,15 +2831,6 @@ export default function HomePage() {
         accounts={accounts}
       />
 
-      <ManagerModal
-        isOpen={isManagerOpen}
-        onClose={() => setIsManagerOpen(false)}
-        categories={categories}
-        paymentMethods={paymentMethods}
-        onRefreshData={loadInitialData}
-        initialSection={managerSection === 'PAYMENTS' ? 'PAYMENTS' : 'CATEGORIES'}
-      />
-
       <WalletModal
         isOpen={isWalletModalOpen}
         onClose={() => {
@@ -2877,12 +2851,6 @@ export default function HomePage() {
         paymentMethods={paymentMethods}
         onQueueUpdated={refreshQueueData}
         onSuccessTransaction={loadInitialData}
-      />
-
-      <NotificationHistoryModal
-        isOpen={isHistoryModalOpen}
-        onClose={() => setIsHistoryModalOpen(false)}
-        onQueueUpdated={refreshQueueData}
       />
 
       <TransferRecognitionModal

@@ -26,9 +26,24 @@ export const metadata: Metadata = {
   },
 };
 
+const themeInitScript = `
+(function(){try{
+var t=localStorage.getItem('homemoney-theme')||localStorage.getItem('theme');
+if(t==='dark'){document.documentElement.classList.add('dark');}
+else if(t==='aero'){
+  document.documentElement.classList.add('theme-aero');
+  var wp=localStorage.getItem('homemoney-aero-wallpaper')||'aero-blue';
+  var map={'aero-waves':'/wallpapers/aero-waves.jpg','aero-flora':'/wallpapers/aero-flora.jpg','aero-sky':'/wallpapers/aero-sky.png','aero-teal':'/wallpapers/aero-teal.png','aero-blue':'/wallpapers/aero-blue.jpg'};
+  document.documentElement.style.setProperty('--aero-bg-image',"url('"+(map[wp]||map['aero-blue'])+"')");
+}}catch(e){}})();
+`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="pt-BR">
+    <html lang="pt-BR" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
       <body className={`${inter.className} min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased transition-colors duration-200`}>
         {children}
       </body>

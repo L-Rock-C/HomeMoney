@@ -3,7 +3,6 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  Wallet,
   Mail,
   Lock,
   User as UserIcon,
@@ -16,9 +15,9 @@ import {
   Sparkles,
   Sun,
   Moon,
-  ChevronLeft,
 } from 'lucide-react';
 import { loginUser, registerUser, getAuthToken, fetchCurrentUser } from '../../lib/api';
+import { applyThemeToDocument, getNextTheme, getStoredTheme, type ThemeMode } from '../../lib/theme';
 import { HomeMoneyLogo } from '../../components/HomeMoneyLogo';
 
 export default function LoginPage() {
@@ -32,34 +31,20 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [theme, setTheme] = useState<'light' | 'dark' | 'aero'>('light');
+  const [theme, setTheme] = useState<ThemeMode>('light');
 
-  function applyTheme(newTheme: 'light' | 'dark' | 'aero') {
+  function applyTheme(newTheme: ThemeMode) {
     setTheme(newTheme);
-    localStorage.setItem('homemoney-theme', newTheme);
-    localStorage.setItem('theme', newTheme);
-    document.documentElement.classList.remove('dark', 'theme-aero');
-    if (newTheme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else if (newTheme === 'aero') {
-      document.documentElement.classList.add('theme-aero');
-      const savedWp = localStorage.getItem('homemoney-aero-wallpaper') || 'aero-blue';
-      const url = savedWp === 'aero-waves' ? '/wallpapers/aero-waves.jpg' : savedWp === 'aero-flora' ? '/wallpapers/aero-flora.jpg' : savedWp === 'aero-sky' ? '/wallpapers/aero-sky.png' : savedWp === 'aero-teal' ? '/wallpapers/aero-teal.png' : '/wallpapers/aero-blue.jpg';
-      document.documentElement.style.setProperty('--aero-bg-image', `url('${url}')`);
-    }
+    applyThemeToDocument(newTheme);
   }
 
-  // Initialize theme from document or localStorage
+  // Initialize theme from localStorage
   useEffect(() => {
-    const savedTheme = localStorage.getItem('homemoney-theme') || localStorage.getItem('theme');
-    const initialTheme = savedTheme === 'dark' || savedTheme === 'aero' ? (savedTheme as 'dark' | 'aero') : 'light';
-    applyTheme(initialTheme);
+    applyTheme(getStoredTheme());
   }, []);
 
   const toggleTheme = () => {
-    const order: ('light' | 'dark' | 'aero')[] = ['light', 'dark', 'aero'];
-    const nextIdx = (order.indexOf(theme) + 1) % order.length;
-    applyTheme(order[nextIdx]);
+    applyTheme(getNextTheme(theme));
   };
 
   // Check if already authenticated
