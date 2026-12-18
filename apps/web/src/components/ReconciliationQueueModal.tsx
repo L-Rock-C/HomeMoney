@@ -27,6 +27,7 @@ import {
 } from '../lib/bankNotificationService';
 import { createTransaction, formatDueDateWithDay } from '../lib/api';
 import { TextInput, CurrencyInput, Checkbox, SelectDropdown } from './ui/FormControls';
+import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface ReconciliationQueueModalProps {
   isOpen: boolean;
@@ -187,6 +188,8 @@ export function ReconciliationQueueModal({
       setPersonId(matchedPerson ? matchedPerson.id : '');
     }
   }, [currentIndex, currentItem?.id]);
+
+  useEscapeKey(isOpen, onClose);
 
   if (!isOpen) return null;
 

@@ -28,6 +28,7 @@ import {
   parseBRLAmount,
 } from '../lib/api';
 import { TextInput, CurrencyInput, Checkbox, SelectDropdown } from './ui/FormControls';
+import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface TransactionModalProps {
   isOpen: boolean;
@@ -136,6 +137,8 @@ export function TransactionModal({
     setShowQuickAccount(false);
     setNewAccountDueDay('');
   }, [transactionToEdit, isOpen, defaultMonth]);
+
+  useEscapeKey(isOpen, onClose);
 
   if (!isOpen) return null;
 

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { createAccount, updateAccount, deleteAccount, parseBRLAmount } from '../lib/api';
 import { TextInput, CurrencyInput } from './ui/FormControls';
+import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface WalletModalProps {
   isOpen: boolean;
@@ -108,6 +109,8 @@ export function WalletModal({
       }
     }
   }, [isOpen, walletToEdit]);
+
+  useEscapeKey(isOpen, onClose);
 
   if (!isOpen) return null;
 

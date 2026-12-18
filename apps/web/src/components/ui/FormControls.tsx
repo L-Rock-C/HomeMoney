@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useId } from 'react';
 import { Check, ChevronDown, AlertCircle } from 'lucide-react';
 
 // ============================================================================
@@ -17,7 +17,8 @@ export interface TextInputProps extends React.InputHTMLAttributes<HTMLInputEleme
 
 export const TextInput = React.forwardRef<HTMLInputElement, TextInputProps>(
   ({ label, helperText, error, leftIcon, rightIcon, badge, className = '', id, ...props }, ref) => {
-    const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
+    const generatedId = useId();
+    const inputId = id || generatedId;
 
     return (
       <div className="w-full space-y-1.5 text-left">
@@ -98,7 +99,8 @@ export interface CurrencyInputProps extends Omit<React.InputHTMLAttributes<HTMLI
 
 export const CurrencyInput = React.forwardRef<HTMLInputElement, CurrencyInputProps>(
   ({ label, currencyPrefix = 'R$', helperText, error, value, onChange, badge, className = '', id, ...props }, ref) => {
-    const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
+    const generatedId = useId();
+    const inputId = id || generatedId;
 
     return (
       <div className="w-full space-y-1.5 text-left">
@@ -179,7 +181,8 @@ export function Checkbox({
   className = '',
   align = 'center',
 }: CheckboxProps) {
-  const checkboxId = id || (typeof label === 'string' ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
+  const generatedId = useId();
+  const checkboxId = id || generatedId;
 
   return (
     <label
@@ -318,12 +321,16 @@ function extractOptionsFromChildren(children: React.ReactNode): SelectOption[] {
     if (!child) return;
 
     if (React.isValidElement(child)) {
+      const props = child.props as {
+        children?: React.ReactNode;
+        value?: string | number;
+        disabled?: boolean;
+      };
       if (child.type === React.Fragment) {
-        options.push(...extractOptionsFromChildren((child.props as any).children));
+        options.push(...extractOptionsFromChildren(props.children));
         return;
       }
 
-      const props = child.props as any;
       if (props) {
         options.push({
           value: props.value !== undefined ? String(props.value) : String(props.children || ''),
@@ -359,26 +366,76 @@ export const SelectDropdown = React.forwardRef<HTMLButtonElement, SelectDropdown
     ref
   ) => {
     const [isOpen, setIsOpen] = useState(false);
+    const [focusedIndex, setFocusedIndex] = useState(-1);
     const containerRef = useRef<HTMLDivElement>(null);
-    const selectId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
+    const generatedId = useId();
+    const selectId = id || generatedId;
 
     const allOptions = options || extractOptionsFromChildren(children);
     const stringValue = value !== undefined ? String(value) : '';
     const selectedOption = allOptions.find((o) => o.value === stringValue);
 
-    // Fecha ao clicar fora ou pressionar Escape
+    const handleSelect = (optionValue: string) => {
+      if (disabled) return;
+      setIsOpen(false);
+      setFocusedIndex(-1);
+      if (onChange) {
+        onChange({
+          target: { value: optionValue, name },
+        });
+      }
+    };
+
+    const handleToggleOpen = () => {
+      if (disabled) return;
+      if (isOpen) {
+        setIsOpen(false);
+        setFocusedIndex(-1);
+      } else {
+        const currentIdx = allOptions.findIndex((o) => o.value === stringValue);
+        setFocusedIndex(currentIdx >= 0 ? currentIdx : 0);
+        setIsOpen(true);
+      }
+    };
+
+    // Fecha ao clicar fora ou pressionar Escape / navega com setas e Enter
     useEffect(() => {
       if (!isOpen) return;
 
       function handleClickOutside(event: MouseEvent | TouchEvent) {
         if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
           setIsOpen(false);
+          setFocusedIndex(-1);
         }
       }
 
       function handleKeyDown(event: KeyboardEvent) {
         if (event.key === 'Escape') {
+          event.stopPropagation();
           setIsOpen(false);
+          setFocusedIndex(-1);
+        } else if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          setFocusedIndex((prev) => {
+            if (allOptions.length === 0) return -1;
+            return (prev + 1) % allOptions.length;
+          });
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          setFocusedIndex((prev) => {
+            if (allOptions.length === 0) return -1;
+            return prev <= 0 ? allOptions.length - 1 : prev - 1;
+          });
+        } else if (event.key === 'Enter' && focusedIndex >= 0 && focusedIndex < allOptions.length) {
+          event.preventDefault();
+          const opt = allOptions[focusedIndex];
+          if (opt && !opt.disabled) {
+            setIsOpen(false);
+            setFocusedIndex(-1);
+            if (onChange) {
+              onChange({ target: { value: opt.value, name } });
+            }
+          }
         }
       }
 
@@ -391,17 +448,7 @@ export const SelectDropdown = React.forwardRef<HTMLButtonElement, SelectDropdown
         document.removeEventListener('touchstart', handleClickOutside);
         document.removeEventListener('keydown', handleKeyDown);
       };
-    }, [isOpen]);
-
-    function handleSelect(optionValue: string) {
-      if (disabled) return;
-      setIsOpen(false);
-      if (onChange) {
-        onChange({
-          target: { value: optionValue, name },
-        });
-      }
-    }
+    }, [isOpen, focusedIndex, allOptions, name, onChange]);
 
     return (
       <div ref={containerRef} className="relative w-full space-y-1.5 text-left font-sans">
@@ -428,7 +475,7 @@ export const SelectDropdown = React.forwardRef<HTMLButtonElement, SelectDropdown
           type="button"
           id={selectId}
           disabled={disabled}
-          onClick={() => !disabled && setIsOpen(!isOpen)}
+          onClick={handleToggleOpen}
           aria-haspopup="listbox"
           aria-expanded={isOpen}
           className={`w-full flex items-center justify-between rounded-xl border bg-slate-50/70 dark:bg-slate-950/70 px-3.5 py-2.5 text-sm font-sans font-medium transition-all duration-200 cursor-pointer select-none text-left
@@ -476,13 +523,15 @@ export const SelectDropdown = React.forwardRef<HTMLButtonElement, SelectDropdown
                 Nenhuma opção disponível
               </div>
             ) : (
-              allOptions.map((option) => {
+              allOptions.map((option, idx) => {
                 const isSelected = option.value === stringValue;
+                const isFocused = idx === focusedIndex;
                 return (
                   <div
                     key={option.value}
                     role="option"
                     aria-selected={isSelected}
+                    onMouseEnter={() => setFocusedIndex(idx)}
                     onClick={() => {
                       if (option.disabled) return;
                       handleSelect(option.value);
@@ -493,6 +542,8 @@ export const SelectDropdown = React.forwardRef<HTMLButtonElement, SelectDropdown
                           ? 'opacity-40 cursor-not-allowed text-slate-400'
                           : isSelected
                           ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : isFocused
+                          ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-950 dark:text-white'
                           : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-950 dark:hover:text-white'
                       }
                     `}
@@ -534,7 +585,8 @@ export interface TextAreaProps extends React.TextareaHTMLAttributes<HTMLTextArea
 
 export const TextArea = React.forwardRef<HTMLTextAreaElement, TextAreaProps>(
   ({ label, helperText, error, badge, className = '', id, ...props }, ref) => {
-    const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
+    const generatedId = useId();
+    const inputId = id || generatedId;
 
     return (
       <div className="w-full space-y-1.5 text-left">

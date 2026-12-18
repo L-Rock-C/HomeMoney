@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { createRecurringTransaction, updateRecurringTransaction, parseBRLAmount } from '../lib/api';
 import { TextInput, CurrencyInput, Checkbox, SelectDropdown } from './ui/FormControls';
+import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface RecurringModalProps {
   isOpen: boolean;
@@ -170,6 +171,8 @@ export function RecurringModal({
     setError(null);
   }, [recurringToEdit, isOpen]);
 
+  useEscapeKey(isOpen, onClose);
+
   if (!isOpen) return null;
 
   // Filtra categorias apropriadas para o tipo
@@ -249,7 +252,11 @@ export function RecurringModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200 overflow-y-auto">
-      <div className="relative w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6 space-y-4 my-8">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="relative w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6 space-y-4 my-8"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2.5">

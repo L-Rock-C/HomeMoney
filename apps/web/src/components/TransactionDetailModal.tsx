@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { formatDateBRL } from '../lib/api';
+import { useEscapeKey } from '../lib/useEscapeKey';
 import {
   X,
   Calendar,
@@ -38,6 +39,8 @@ export function TransactionDetailModal({
   onTogglePaid,
   formatBRL,
 }: TransactionDetailModalProps) {
+  useEscapeKey(isOpen, onClose);
+
   if (!isOpen || !transaction) return null;
 
   const isIncome = transaction.type === 'INCOME';
@@ -63,7 +66,9 @@ export function TransactionDetailModal({
           </div>
 
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Fechar"
             className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
           >
             <X className="w-5 h-5" />

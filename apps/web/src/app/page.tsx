@@ -260,9 +260,17 @@ export default function HomePage() {
   const [pendingTransfers, setPendingTransfers] = useState<TransferNotificationItem[]>([]);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
 
-  // AbortController e contador de requisição para evitar race condition nos filtros
+  // AbortController, request counter e timers para limpeza segura no unmount
   const filterAbortRef = useRef<AbortController | null>(null);
   const filterRequestIdRef = useRef(0);
+  const notifTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  const clearNotifTimers = () => {
+    for (const id of notifTimersRef.current) clearTimeout(id);
+    notifTimersRef.current = [];
+  };
+
+  useEffect(() => () => clearNotifTimers(), []);
 
   const loadPendingTransfersData = async () => {
     try {
@@ -307,10 +315,12 @@ export default function HomePage() {
 
   const handleCheckNotifications = () => {
     const status = getAndroidBridgeStatus();
+    clearNotifTimers();
+
     if (status.isAvailable && !status.isPermissionGranted) {
       openAndroidNotificationSettings();
       setCheckFeedback('Autorize o HomeMoney nas notificações');
-      setTimeout(() => setCheckFeedback(null), 4000);
+      notifTimersRef.current.push(setTimeout(() => setCheckFeedback(null), 4000));
       return;
     }
 
@@ -318,29 +328,31 @@ export default function HomePage() {
     triggerAndroidNotificationCheck();
     loadPendingTransfersData();
 
-    // Primeiro refresh rápido
-    setTimeout(() => {
-      refreshQueueData();
-      loadPendingTransfersData();
-    }, 350);
+    // Primeiro refresh rápido da fila local Android
+    notifTimersRef.current.push(
+      setTimeout(() => {
+        refreshQueueData();
+      }, 350)
+    );
 
     // Segundo refresh completo com feedback
-    setTimeout(() => {
-      refreshQueueData();
-      loadPendingTransfersData();
-      setIsCheckingNotifications(false);
+    notifTimersRef.current.push(
+      setTimeout(() => {
+        refreshQueueData();
+        setIsCheckingNotifications(false);
 
-      const queue = getPendingQueue();
-      const dismissed = getDismissedHistory();
-      if (queue.length > 0) {
-        setCheckFeedback(`${queue.length} ${queue.length === 1 ? 'sugestão encontrada' : 'sugestões na fila'}`);
-      } else if (dismissed.length > 0) {
-        setCheckFeedback(`Fila atualizada (${dismissed.length} no histórico)`);
-      } else {
-        setCheckFeedback('Fila atualizada');
-      }
-      setTimeout(() => setCheckFeedback(null), 3000);
-    }, 950);
+        const queue = getPendingQueue();
+        const dismissed = getDismissedHistory();
+        if (queue.length > 0) {
+          setCheckFeedback(`${queue.length} ${queue.length === 1 ? 'sugestão encontrada' : 'sugestões na fila'}`);
+        } else if (dismissed.length > 0) {
+          setCheckFeedback(`Fila atualizada (${dismissed.length} no histórico)`);
+        } else {
+          setCheckFeedback('Fila atualizada');
+        }
+        notifTimersRef.current.push(setTimeout(() => setCheckFeedback(null), 3000));
+      }, 950)
+    );
   };
 
   useEffect(() => {

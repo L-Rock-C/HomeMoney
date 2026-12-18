@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { TransferNotificationItem, respondToTransfer, formatDateBRL } from '../lib/api';
 import { Checkbox, SelectDropdown } from './ui/FormControls';
+import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface TransferRecognitionModalProps {
   isOpen: boolean;
@@ -91,6 +92,8 @@ export function TransferRecognitionModal({
       }
     }
   }, [currentItem?.id, currentItem?.type]);
+
+  useEscapeKey(isOpen && loadingAction === null, onClose);
 
   if (!isOpen || pendingTransfers.length === 0) return null;
   if (!currentItem) return null;
@@ -169,7 +172,9 @@ export function TransferRecognitionModal({
           </div>
 
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Fechar"
             disabled={loadingAction !== null}
             className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition disabled:opacity-50"
           >
