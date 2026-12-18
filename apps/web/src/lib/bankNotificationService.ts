@@ -17,6 +17,10 @@ export type SupportedBank =
   | 'Sicoob'
   | 'Sicredi';
 
+import { getTodayDateString, parseBRLAmount } from '@homemoney/shared';
+
+export { parseBRLAmount };
+
 export interface BankNotification {
   id: string;
   bank: SupportedBank;
@@ -592,75 +596,7 @@ export const BANK_RULES: BankRule[] = [
   },
 ];
 
-// Helper: parse string amount like "80,00", "1.250,50", "20.50" (English/international locale) to float
-export function parseBRLAmount(rawStr: string | number): number {
-  if (typeof rawStr === 'number') return isNaN(rawStr) ? 0 : rawStr;
-  if (!rawStr) return 0;
-  let str = String(rawStr).trim();
-
-  // Remove non-numeric prefixes/suffixes except separators
-  str = str.replace(/^[^\d.,]+/, '').replace(/[^\d.,]+$/, '').trim();
-  if (!str) return 0;
-
-  const hasComma = str.includes(',');
-  const hasDot = str.includes('.');
-
-  // Case 1: Both comma and dot are present (e.g. "1.250,50" or "1,250.50")
-  if (hasComma && hasDot) {
-    const lastComma = str.lastIndexOf(',');
-    const lastDot = str.lastIndexOf('.');
-    if (lastComma > lastDot) {
-      // "1.250,50" -> dot is thousand separator, comma is decimal
-      str = str.replace(/\./g, '').replace(',', '.');
-    } else {
-      // "1,250.50" -> comma is thousand separator, dot is decimal
-      str = str.replace(/,/g, '');
-    }
-    return parseFloat(str) || 0;
-  }
-
-  // Case 2: Only comma is present (e.g. "20,50", "1250,50", "1,000")
-  if (hasComma && !hasDot) {
-    const parts = str.split(',');
-    if (parts.length === 2) {
-      const decimals = parts[1];
-      // If 1 or 2 digits after comma, it's decimal (cents: 20,50 or 20,5)
-      if (decimals.length === 1 || decimals.length === 2) {
-        str = parts[0] + '.' + decimals;
-      } else if (decimals.length === 3) {
-        // e.g. "1,000" (thousand separator without decimals)
-        str = parts[0] + decimals;
-      } else {
-        str = str.replace(',', '.');
-      }
-    } else {
-      str = str.replace(/,/g, '');
-    }
-    return parseFloat(str) || 0;
-  }
-
-  // Case 3: Only dot is present (e.g. "20.50", "1250.50", "1.000", "1.000.000")
-  if (hasDot && !hasComma) {
-    const parts = str.split('.');
-    if (parts.length === 2) {
-      const decimals = parts[1];
-      // If 1 or 2 digits after dot, it's decimal (cents: 20.50 or 20.5 on English phone)
-      if (decimals.length === 1 || decimals.length === 2) {
-        str = parts[0] + '.' + decimals;
-      } else if (decimals.length === 3) {
-        // e.g. "1.000" -> thousand separator in pt-BR
-        str = parts[0] + decimals;
-      } else {
-        str = str.replace(/\./g, '');
-      }
-    } else {
-      str = str.replace(/\./g, '');
-    }
-    return parseFloat(str) || 0;
-  }
-
-  return parseFloat(str) || 0;
-}
+// parseBRLAmount is imported and re-exported from @homemoney/shared above.
 
 // ============================================================================
 // Helper de Formatação e Simplificação de Nomes de Pessoas e Estabelecimentos
@@ -724,14 +660,16 @@ function cleanName(str: string): string {
  * faturas fechadas (sem pagamento efetuado), investimentos, tokens e marketing.
  */
 export const NON_TRANSACTION_EXCLUSION_REGEX =
-  /\b(?:empr[eé]stimo|empr[eé]stimos|pr[eé][- ]?aprovad[ao]|simule|simular|simula[cç][aã]o|dinheiro\s+extra|grana\s+extra|cr[eé]dito\s+pessoal|cr[eé]dito\s+para\s+voc[eê]|cr[eé]dito\s+dispon[ií]vel|contrate\s+agora|contratar|pegue\s+at[eé]|taxa\s+reduzida|taxas?\s+especia(?:l|is)|refinanciamento|renegocia[cç][aã]o|quite\s+suas?\s+d[ií]vidas?|aumentamos\s+seu\s+limite|aumento\s+de\s+limite|limite\s+aumentad[ao]|novo\s+limite|ajustar\s+limite|ajuste\s+de\s+limite|limite\s+liberado|pe[cç]a\s+seu\s+cart[aã]o|cart[aã]o\s+a\s+caminho|cart[aã]o\s+chegou|desbloqueie\s+seu\s+cart[aã]o|cart[aã]o\s+aprovado|anuidade\s+gr[aá]tis|sem\s+anuidade|fatura\s+fechou|fechamento\s+d[ea]\s+fatura|fatura\s+fechada|sua\s+fatura\s+vence|lembrete\s+de\s+fatura|lembrete\s+de\s+vencimento|sua\s+fatura\s+est[aá]\s+dispon[ií]vel|fatura\s+dispon[ií]vel|resumo\s+da\s+fatura|invista\s+a\s+partir|comece\s+a\s+investir|seguro\s+de\s+vida|seguro\s+celular|seguro\s+residencial|seguro\s+auto|guarde\s+seu\s+dinheiro|guarde\s+a\s+partir|conhe[cç]a\s+as?\s+caixinhas?|informe\s+de\s+rendimentos|imposto\s+de\s+renda|c[oó]digo\s+de\s+seguran[cç]a|c[oó]digo\s+de\s+verifica[cç][aã]o|c[oó]digo\s+de\s+valida[cç][aã]o|c[oó]digo\s+de\s+autoriza[cç][aã]o|i[- ]?safe|chave\s+de\s+seguran[cç]a|token|novo\s+acesso|acesso\s+identificado|dispositivo\s+desconhecido|login\s+suspeito|senha\s+alterada|dados\s+cadastrais|atualize\s+seu\s+app|cashback\s+no\s+shopping|shopping\s+nu|shopping\s+inter|aproveite\s+a\s+promo[cç][aã]o|oferta\s+exclusiva|desconto\s+exclusivo|cupom|indique\s+e\s+ganhe|indique\s+um\s+amigo|pesquisa\s+de\s+satisfa[cç][aã]o|avalie\s+nosso\s+app|pix\s+agendado|transfer[eê]ncia\s+agendada|pagamento\s+agendado|agendado\s+com\s+sucesso)\b/i;
+  /\b(?:empr[eé]stimo|empr[eé]stimos|pr[eé][- ]?aprovad[ao]|simule|simular|simula[cç][aã]o|dinheiro\s+extra|grana\s+extra|cr[eé]dito\s+pessoal|cr[eé]dito\s+para\s+voc[eê]|cr[eé]dito\s+dispon[ií]vel|contrate\s+agora|contratar|pegue\s+at[eé]|taxa\s+reduzida|taxas?\s+especia(?:l|is)|refinanciamento|renegocia[cç][aã]o|quite\s+suas?\s+d[ií]vidas?|aumentamos\s+seu\s+limite|aumento\s+de\s+limite|limite\s+aumentad[ao]|novo\s+limite|ajustar\s+limite|ajuste\s+de\s+limite|limite\s+liberado|pe[cç]a\s+seu\s+cart[aã]o|cart[aã]o\s+a\s+caminho|cart[aã]o\s+chegou|desbloqueie\s+seu\s+cart[aã]o|cart[aã]o\s+aprovado|anuidade\s+gr[aá]tis|sem\s+anuidade|fatura\s+fechou|fechamento\s+d[ea]\s+fatura|fatura\s+fechada|sua\s+fatura\s+vence|lembrete\s+de\s+fatura|lembrete\s+de\s+vencimento|sua\s+fatura\s+est[aá]\s+dispon[ií]vel|fatura\s+dispon[ií]vel|resumo\s+da\s+fatura|invista\s+a\s+partir|comece\s+a\s+investir|seguro\s+de\s+vida|seguro\s+celular|seguro\s+residencial|seguro\s+auto|guarde\s+seu\s+dinheiro|guarde\s+a\s+partir|conhe[cç]a\s+as?\s+caixinhas?|informe\s+de\s+rendimentos|imposto\s+de\s+renda|c[oó]digo\s+de\s+seguran[cç]a|c[oó]digo\s+de\s+verifica[cç][aã]o|c[oó]digo\s+de\s+valida[cç][aã]o|c[oó]digo\s+de\s+autoriza[cç][aã]o|i[- ]?safe|chave\s+de\s+seguran[cç]a|token|novo\s+acesso|acesso\s+identificado|dispositivo\s+desconhecido|login\s+suspeito|senha\s+alterada|dados\s+cadastrais|atualize\s+seu\s+app|cashback\s+no\s+shopping|shopping\s+nu|shopping\s+inter|aproveite\s+a\s+promo[cç][aã]o|oferta\s+exclusiva|desconto\s+exclusivo|cupom|indique\s+e\s+ganhe|indique\s+um\s+amigo|pesquisa\s+de\s+satisfa[cç][aã]o|avalie\s+nosso\s+app|pix\s+agendado|transfer[eê]ncia\s+agendada|pagamento\s+agendado|agendado\s+com\s+sucesso|negad[ao]|recusad[ao]|n[aã]o\s+aprovad[ao]|cancelad[ao]|bloquead[ao]|sem\s+saldo|saldo\s+insuficiente|limite\s+insuficiente|n[aã]o\s+autorizad[ao]|falhou|n[aã]o\s+foi\s+poss[ií]vel)\b/i;
 
 /**
  * Padrão de ação de transação positiva: Pix recebido/enviado, compra no cartão,
- * pagamento de boleto/conta, saque, depósito/salário creditado.
+ * pagamento de boleto/conta, saque, depósito/salário creditado, estorno/reembolso.
  */
 export const TRANSACTION_ACTION_REGEX =
-  /(?:recebeu\s+(?:uma\s+transfer[eê]ncia|um\s+pix|dinheiro)|pix\s+recebido|transfer[eê]ncia\s+recebida|te\s+enviou\s+(?:um\s+pix|uma\s+transfer[eê]ncia|R\$)|recebimento\s+de\s+pix|dep[oó]sito\s+recebido|sal[aá]rio\s+(?:creditado|depositado)|cr[eé]dito\s+em\s+conta|transferiu|transfer[eê]ncia\s+(?:enviada|realizada)|pix\s+(?:enviado|realizado)|(?:voc[eê]|voce)?\s*pagou.*?no\s+pix|enviou\s+um\s+pix|compra\s+(?:de\s+R\$|aprovada|realizada|no\s+cr[eé]dito|no\s+d[eé]bito|com\s+cart[aã]o)|pagamento\s+aprovado|pagamento\s+(?:de\s+boleto|efetuado|confirmado|realizado)|boleto\s+pago|pagamento\s+d[ea]\s+fatura\s+(?:efetuado|confirmado|recebido|realizado)|saque\s+(?:realizado|efetuado|de\s+R\$))/i;
+  /(?:recebeu\s+(?:uma\s+transfer[eê]ncia|um\s+pix|dinheiro)|pix\s+recebido|transfer[eê]ncia\s+recebida|te\s+enviou\s+(?:um\s+pix|uma\s+transfer[eê]ncia|R\$)|recebimento\s+de\s+pix|dep[oó]sito\s+recebido|sal[aá]rio\s+(?:creditado|depositado)|cr[eé]dito\s+em\s+conta|estorn[ao]\w*|devolv[ei]\w*|devolu[cç][aã]o|reembolso|transferiu|transfer[eê]ncia\s+(?:enviada|realizada)|pix\s+(?:enviado|realizado)|(?:voc[eê]|voce)?\s*pagou.*?no\s+pix|enviou\s+um\s+pix|compra\s+(?:de\s+R\$|aprovada|realizada|no\s+cr[eé]dito|no\s+d[eé]bito|com\s+cart[aã]o)|pagamento\s+aprovado|pagamento\s+(?:de\s+boleto|efetuado|confirmado|realizado)|boleto\s+pago|pagamento\s+d[ea]\s+fatura\s+(?:efetuado|confirmado|recebido|realizado)|saque\s+(?:realizado|efetuado|de\s+R\$))/i;
+
+const REFUND_REGEX = /\b(?:estorno|estornad[ao]|devolvido|devolvida|devolu[cç][aã]o|reembolso|reembolsad[ao])\b/i;
 
 /**
  * Validação rigorosa para garantir que o texto é estritamente uma transação financeira real.
@@ -782,10 +720,40 @@ export function parseBankNotificationText(
   }
 
   const now = new Date();
-  const dateStr = dateOverride || now.toISOString().split('T')[0];
+  const dateStr = dateOverride || getTodayDateString();
   const timeStr =
     timeOverride ||
     `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+  // Trata estorno/devolução/reembolso explicitamente como INCOME antes das regras de compra
+  if (REFUND_REGEX.test(text)) {
+    const moneyMatch =
+      text.match(/R\$\s*([0-9]+(?:[.,][0-9]+)*)/i) ||
+      text.match(/([0-9]{1,3}(?:[.,][0-9]{3})*[.,][0-9]{2})/);
+    if (moneyMatch) {
+      const amount = parseBRLAmount(moneyMatch[1] || moneyMatch[0]);
+      if (amount > 0) {
+        const bank = explicitBank || 'Nubank';
+        const bankRule = BANK_RULES.find((b) => b.bank === bank) || BANK_RULES[0];
+        const fromMatch = text.match(/\b(?:em|no|na|de)\s+([A-Za-zÀ-ÿ\s0-9]{2,35})/i);
+        const targetOrSource = fromMatch ? `Estorno - ${cleanName(fromMatch[1])}` : 'Estorno / Reembolso';
+        return {
+          id: `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          bank: bankRule.bank,
+          bankColor: bankRule.color,
+          type: 'INCOME',
+          amount,
+          formattedAmount: amount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+          targetOrSource,
+          paymentMethod: /pix/i.test(text) ? 'Pix' : 'Crédito',
+          date: dateStr,
+          time: timeStr,
+          rawText: text,
+          status: 'PENDING',
+        };
+      }
+    }
+  }
 
   const banksToCheck = explicitBank
     ? BANK_RULES.filter((b) => b.bank === explicitBank)
@@ -876,6 +844,7 @@ export function parseBankNotificationText(
 // Storage & Gerenciamento Local de Fila e Notificações Dispensadas
 // ============================================================================
 const STORAGE_KEY = 'homemoney_bank_notifications_v1';
+const MAX_HISTORY_ITEMS = 200;
 
 export function getStoredNotifications(): BankNotification[] {
   if (typeof window === 'undefined') return [];
@@ -884,52 +853,8 @@ export function getStoredNotifications(): BankNotification[] {
     if (!raw) {
       return [];
     }
-    const list: BankNotification[] = JSON.parse(raw);
-    let updated = false;
-    const sanitized = list.map((item) => {
-      // Auto-correção caso haja notificações no histórico com tipo, valor ou nome desatualizado:
-      if (item.rawText && item.status === 'PENDING') {
-        const reParsed = parseBankNotificationText(item.rawText, item.bank, item.date, item.time);
-        if (
-          reParsed &&
-          (Math.abs(reParsed.amount - item.amount) > 0.001 ||
-            reParsed.formattedAmount !== item.formattedAmount ||
-            reParsed.type !== item.type ||
-            reParsed.targetOrSource !== item.targetOrSource)
-        ) {
-          updated = true;
-          return {
-            ...item,
-            type: reParsed.type,
-            targetOrSource: reParsed.targetOrSource,
-            paymentMethod: reParsed.paymentMethod,
-            amount: reParsed.amount,
-            formattedAmount: reParsed.formattedAmount,
-          };
-        }
-      } else if (item.rawText && /(?:recebeu|recebida|recebido|te\s+enviou)/i.test(item.rawText)) {
-        if (item.type !== 'INCOME' || item.targetOrSource.toLowerCase().includes('lima de lucena')) {
-          const reParsed = parseBankNotificationText(item.rawText, item.bank, item.date, item.time);
-          if (reParsed) {
-            updated = true;
-            return {
-              ...item,
-              type: 'INCOME' as const,
-              targetOrSource: reParsed.targetOrSource,
-              paymentMethod: reParsed.paymentMethod,
-              amount: reParsed.amount,
-              formattedAmount: reParsed.formattedAmount,
-            };
-          }
-        }
-      }
-      return item;
-    });
-
-    if (updated) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
-    }
-    return sanitized;
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
   } catch {
     return [];
   }
@@ -938,7 +863,10 @@ export function getStoredNotifications(): BankNotification[] {
 export function saveStoredNotifications(list: BankNotification[]) {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    // Mantém todos os PENDING e limita histórico (RECONCILED/DISMISSED) para evitar QuotaExceededError
+    const pending = list.filter((n) => n.status === 'PENDING');
+    const archived = list.filter((n) => n.status !== 'PENDING').slice(0, MAX_HISTORY_ITEMS);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([...pending, ...archived]));
   } catch {}
 }
 
@@ -996,15 +924,7 @@ export function addIncomingNotification(notif: BankNotification): BankNotificati
   );
 
   if (existingIndex >= 0) {
-    const existing = current[existingIndex];
-    if (existing.status === 'DISMISSED') {
-      current[existingIndex] = {
-        ...existing,
-        status: 'PENDING',
-        dismissedAt: undefined,
-      };
-      saveStoredNotifications(current);
-    }
+    // Nunca ressuscita itens já dispensados ou conciliados em re-scans automáticos
     return current;
   }
 
@@ -1091,7 +1011,7 @@ function createFallbackBankNotification(item: any, status: 'PENDING' | 'DISMISSE
   const bank = (item.bank as BankNotification['bank']) || 'Nubank';
   const bankRule = BANK_RULES.find((b) => b.bank === bank) || BANK_RULES[0];
   const now = new Date();
-  const dateStr = item.date || now.toISOString().split('T')[0];
+  const dateStr = item.date || getTodayDateString();
   const timeStr = item.time || `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const text = item.text || item.title || '';
   const title = item.title || '';
@@ -1145,7 +1065,7 @@ export function processIncomingAndroidNotificationItems(items: any[]) {
       continue;
     }
 
-    let notif =
+    const notif =
       parseBankNotificationText(
         text,
         item.bank as BankNotification['bank'],
@@ -1179,34 +1099,34 @@ export function processIncomingAndroidNotificationItems(items: any[]) {
     const existingIndex = current.findIndex(
       (n) =>
         (item.id && n.id === item.id) ||
-        (n.rawText === notif!.rawText &&
-          n.time === notif!.time &&
-          n.date === notif!.date &&
-          Math.abs(n.amount - notif!.amount) < 0.01)
+        (n.rawText === notif.rawText &&
+          n.time === notif.time &&
+          n.date === notif.date &&
+          Math.abs(n.amount - notif.amount) < 0.01)
     );
 
     if (existingIndex >= 0) {
       const existing = current[existingIndex];
-      const needsCorrection =
-        existing.type !== notif.type ||
-        existing.targetOrSource !== notif.targetOrSource ||
-        Math.abs(existing.amount - notif.amount) > 0.001;
+      // Nunca ressuscita itens já DISMISSED ou RECONCILED em re-scans automáticos
+      if (existing.status === 'PENDING') {
+        const needsCorrection =
+          existing.type !== notif.type ||
+          existing.targetOrSource !== notif.targetOrSource ||
+          Math.abs(existing.amount - notif.amount) > 0.001;
 
-      // Se a notificação foi dispensada anteriormente ou seus detalhes foram corrigidos (ex: tipo INCOME ou nome limpo)
-      if (existing.status === 'DISMISSED' || needsCorrection) {
-        current[existingIndex] = {
-          ...existing,
-          bank: notif.bank,
-          bankColor: notif.bankColor,
-          type: notif.type,
-          amount: notif.amount,
-          formattedAmount: notif.formattedAmount,
-          targetOrSource: notif.targetOrSource,
-          paymentMethod: notif.paymentMethod,
-          status: existing.status === 'DISMISSED' ? 'PENDING' : existing.status,
-          dismissedAt: existing.status === 'DISMISSED' ? undefined : existing.dismissedAt,
-        };
-        changed = true;
+        if (needsCorrection) {
+          current[existingIndex] = {
+            ...existing,
+            bank: notif.bank,
+            bankColor: notif.bankColor,
+            type: notif.type,
+            amount: notif.amount,
+            formattedAmount: notif.formattedAmount,
+            targetOrSource: notif.targetOrSource,
+            paymentMethod: notif.paymentMethod,
+          };
+          changed = true;
+        }
       }
     } else {
       current.unshift(notif);
@@ -1218,6 +1138,15 @@ export function processIncomingAndroidNotificationItems(items: any[]) {
     saveStoredNotifications(current);
     window.dispatchEvent(new Event('homemoney_queue_updated'));
   }
+
+  // Confirma (ACK) no lado nativo Android para remover com segurança da fila pendente
+  try {
+    const bridge = (window as any).AndroidNotificationBridge;
+    const processedIds = items.map((it) => it?.id).filter(Boolean);
+    if (bridge && typeof bridge.ackPendingNotifications === 'function' && processedIds.length > 0) {
+      bridge.ackPendingNotifications(JSON.stringify(processedIds));
+    }
+  } catch {}
 }
 
 // ============================================================================
@@ -1242,18 +1171,20 @@ if (typeof window !== 'undefined') {
       const parsedArray = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (Array.isArray(parsedArray)) {
         const current = getStoredNotifications();
+        const processedIds: string[] = [];
         for (const item of parsedArray) {
           const text = item.text || '';
           const notifId = item.id;
+          if (notifId) processedIds.push(notifId);
 
           const existing = current.find(
-            (n) => (notifId && n.id === notifId) || (text && n.rawText.includes(text))
+            (n) => (notifId && n.id === notifId) || (text && n.rawText === text && n.date === item.date)
           );
 
           if (existing) {
             dismissNotification(existing.id);
           } else {
-            let dismissedNotif =
+            const dismissedNotif =
               parseBankNotificationText(text, item.bank as BankNotification['bank'], item.date, item.time) ||
               createFallbackBankNotification(item, 'DISMISSED');
             if (dismissedNotif) {
@@ -1263,6 +1194,10 @@ if (typeof window !== 'undefined') {
               saveStoredNotifications([dismissedNotif, ...getStoredNotifications()]);
             }
           }
+        }
+        const bridge = (window as any).AndroidNotificationBridge;
+        if (bridge && typeof bridge.ackDismissedNotifications === 'function' && processedIds.length > 0) {
+          bridge.ackDismissedNotifications(JSON.stringify(processedIds));
         }
         window.dispatchEvent(new Event('homemoney_queue_updated'));
       }

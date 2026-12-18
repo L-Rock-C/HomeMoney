@@ -124,12 +124,10 @@ export function ReconciliationQueueModal({
       setPaymentMethod(isCredit ? 'Crédito' : currentItem.paymentMethod || 'Pix');
       setPaid(!isCredit);
 
-      // Tenta detectar parcelamento no texto da notificação (ex: "em 3x", "10x", "3 parcelas")
+      // Tenta detectar parcelamento no texto da notificação (ex: "em 3x", "parcelado em 10x", "em 3 parcelas")
       const raw = currentItem.rawText || '';
-      const parcelasMatch =
-        raw.match(/(?:em\s*|de\s*)(\d+)\s*(?:x|vezes|parcelas?)/i) ||
-        raw.match(/\b(\d+)\s*x\b/i);
-      if (parcelasMatch && parseInt(parcelasMatch[1], 10) > 1) {
+      const parcelasMatch = raw.match(/(?:em\s+|parcelado\s+em\s+)([2-9]|[1-4]\d)\s*(?:x|vezes|parcelas?)/i);
+      if (parcelasMatch) {
         setTotalInstallments(parcelasMatch[1]);
       } else {
         setTotalInstallments('1');
@@ -188,7 +186,7 @@ export function ReconciliationQueueModal({
       });
       setPersonId(matchedPerson ? matchedPerson.id : '');
     }
-  }, [currentIndex, currentItem, accounts, categories, people]);
+  }, [currentIndex, currentItem?.id]);
 
   if (!isOpen) return null;
 
@@ -478,7 +476,7 @@ export function ReconciliationQueueModal({
                   leftIcon={<User className="w-4 h-4 text-slate-500" />}
                   required={type === 'REIMBURSEMENT'}
                 >
-                  <option value="">Nenhum (Despesa exclusiva de Lucas)</option>
+                  <option value="">Nenhum (Despesa própria)</option>
                   {people.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -494,10 +492,26 @@ export function ReconciliationQueueModal({
                   onChange={(e) => setPaymentMethod(e.target.value)}
                   leftIcon={<CreditCard className="w-4 h-4 text-slate-500" />}
                 >
-                  <option value="Pix">Pix</option>
-                  <option value="Crédito">Crédito</option>
-                  <option value="Débito">Débito</option>
-                  <option value="Dinheiro">Dinheiro</option>
+                  {paymentMethods.length > 0 ? (
+                    <>
+                      {paymentMethods.map((pm) => (
+                        <option key={pm.id} value={pm.name}>
+                          {pm.name}
+                        </option>
+                      ))}
+                      {!paymentMethods.some((pm) => pm.name === 'Transferência') && (
+                        <option value="Transferência">Transferência</option>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <option value="Pix">Pix</option>
+                      <option value="Crédito">Crédito</option>
+                      <option value="Débito">Débito</option>
+                      <option value="Transferência">Transferência</option>
+                      <option value="Dinheiro">Dinheiro</option>
+                    </>
+                  )}
                 </SelectDropdown>
               </div>
             </div>

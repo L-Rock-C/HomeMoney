@@ -42,44 +42,56 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                 }
             }
 
-            // 2. Remove de KEY_PENDING e transfere para KEY_DISMISSED no SharedPreferences
+            // 2. Remove de KEY_PENDING e transfere para KEY_DISMISSED no SharedPreferences (thread-safe)
             try {
-                SharedPreferences prefs = context.getSharedPreferences(BankNotificationListener.PREFS_NAME, Context.MODE_PRIVATE);
-                
-                String pendingJson = prefs.getString(BankNotificationListener.KEY_PENDING, "[]");
-                JSONArray pendingArray = new JSONArray(pendingJson);
-                JSONArray updatedPending = new JSONArray();
-                JSONObject dismissedObj = null;
+                synchronized (BankNotificationListener.PREFS_LOCK) {
+                    SharedPreferences prefs = context.getSharedPreferences(BankNotificationListener.PREFS_NAME, Context.MODE_PRIVATE);
 
-                for (int i = 0; i < pendingArray.length(); i++) {
-                    JSONObject obj = pendingArray.getJSONObject(i);
-                    boolean isMatch = (notifId != null && notifId.equals(obj.optString("id"))) ||
-                                      (text != null && text.equals(obj.optString("text")));
-                    if (isMatch) {
-                        dismissedObj = obj;
-                    } else {
-                        updatedPending.put(obj);
+                    String pendingJson = prefs.getString(BankNotificationListener.KEY_PENDING, "[]");
+                    JSONArray pendingArray = new JSONArray(pendingJson);
+                    JSONArray updatedPending = new JSONArray();
+                    JSONObject dismissedObj = null;
+
+                    for (int i = 0; i < pendingArray.length(); i++) {
+                        JSONObject obj = pendingArray.getJSONObject(i);
+                        boolean isMatch = (notifId != null && notifId.equals(obj.optString("id"))) ||
+                                          (text != null && text.equals(obj.optString("text")));
+                        if (isMatch) {
+                            dismissedObj = obj;
+                        } else {
+                            updatedPending.put(obj);
+                        }
                     }
-                }
-                prefs.edit().putString(BankNotificationListener.KEY_PENDING, updatedPending.toString()).apply();
 
-                if (dismissedObj == null) {
-                    dismissedObj = new JSONObject();
-                    dismissedObj.put("id", notifId != null ? notifId : ("android_dismissed_" + System.currentTimeMillis()));
-                    dismissedObj.put("bank", bank != null ? bank : "Nubank");
-                    dismissedObj.put("title", title != null ? title : "");
-                    dismissedObj.put("text", text != null ? text : "");
-                    SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault());
-                    SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
-                    Date now = new Date();
-                    dismissedObj.put("date", dateFormat.format(now));
-                    dismissedObj.put("time", timeFormat.format(now));
-                }
+                    if (dismissedObj == null) {
+                        dismissedObj = new JSONObject();
+                        dismissedObj.put("id", notifId != null ? notifId : ("android_dismissed_" + System.currentTimeMillis()));
+                        dismissedObj.put("bank", bank != null ? bank : "Nubank");
+                        dismissedObj.put("title", title != null ? title : "");
+                        dismissedObj.put("text", text != null ? text : "");
+                        SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault());
+                        SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
+                        Date now = new Date();
+                        dismissedObj.put("date", dateFormat.format(now));
+                        dismissedObj.put("time", timeFormat.format(now));
+                    }
 
-                String dismissedJson = prefs.getString(BankNotificationListener.KEY_DISMISSED, "[]");
-                JSONArray dismissedArray = new JSONArray(dismissedJson);
-                dismissedArray.put(dismissedObj);
-                prefs.edit().putString(BankNotificationListener.KEY_DISMISSED, dismissedArray.toString()).apply();
+                    String dismissedJson = prefs.getString(BankNotificationListener.KEY_DISMISSED, "[]");
+                    JSONArray dismissedArray = new JSONArray(dismissedJson);
+                    dismissedArray.put(dismissedObj);
+                    if (dismissedArray.length() > 100) {
+                        JSONArray trimmed = new JSONArray();
+                        for (int i = dismissedArray.length() - 100; i < dismissedArray.length(); i++) {
+                            trimmed.put(dismissedArray.get(i));
+                        }
+                        dismissedArray = trimmed;
+                    }
+
+                    prefs.edit()
+                        .putString(BankNotificationListener.KEY_PENDING, updatedPending.toString())
+                        .putString(BankNotificationListener.KEY_DISMISSED, dismissedArray.toString())
+                        .apply();
+                }
 
                 Log.d(TAG, "Notificação arquivada em KEY_DISMISSED com sucesso.");
 

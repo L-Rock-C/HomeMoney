@@ -18,8 +18,15 @@ import androidx.core.app.NotificationManagerCompat;
 
 import com.getcapacitor.BridgeActivity;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.HashSet;
+import java.util.Set;
+
 public class MainActivity extends BridgeActivity {
 
+    private boolean bridgeAttached = false;
     private boolean pendingOpenReconciliation = false;
     private String pendingReconciliationId = null;
     private boolean pendingOpenTransferRecognition = false;
@@ -54,7 +61,7 @@ public class MainActivity extends BridgeActivity {
 
             if (pendingReconciliationId != null) {
                 try {
-                    int notifIntId = Math.abs(pendingReconciliationId.hashCode());
+                    int notifIntId = pendingReconciliationId.hashCode() & 0x7fffffff;
                     NotificationManagerCompat.from(this).cancel(notifIntId);
                 } catch (Exception ignored) {}
             }
@@ -67,7 +74,7 @@ public class MainActivity extends BridgeActivity {
 
             if (pendingTransferRecognitionId != null) {
                 try {
-                    int notifIntId = Math.abs(pendingTransferRecognitionId.hashCode());
+                    int notifIntId = pendingTransferRecognitionId.hashCode() & 0x7fffffff;
                     NotificationManagerCompat.from(this).cancel(notifIntId);
                 } catch (Exception ignored) {}
             }
@@ -86,12 +93,12 @@ public class MainActivity extends BridgeActivity {
 
     public void ensureListenerConnected() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                ComponentName cn = new ComponentName(this, BankNotificationListener.class);
-                PackageManager pm = getPackageManager();
-                pm.setComponentEnabledSetting(cn, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP);
-                pm.setComponentEnabledSetting(cn, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
-                android.service.notification.NotificationListenerService.requestRebind(cn);
+            // Solicita rebind apenas se o serviço não estiver conectado (sem desabilitar/reabilitar o componente)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && BankNotificationListener.instance == null) {
+                if (new AndroidNotificationBridge(this).isNotificationAccessGranted()) {
+                    ComponentName cn = new ComponentName(this, BankNotificationListener.class);
+                    android.service.notification.NotificationListenerService.requestRebind(cn);
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -146,9 +153,11 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void setupNotificationBridge() {
+        if (bridgeAttached) return;
         try {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 WebView webView = getBridge().getWebView();
+                bridgeAttached = true;
                 webView.post(() -> {
                     try {
                         webView.addJavascriptInterface(new AndroidNotificationBridge(this), "AndroidNotificationBridge");
@@ -158,39 +167,39 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception ignored) {}
     }
 
+    private String buildBase64DispatchJs(String eventName, String rawJson) {
+        String base64 = android.util.Base64.encodeToString(
+            rawJson.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        );
+        return "(function(){try{var bin=atob('" + base64 + "');var bytes=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++){bytes[i]=bin.charCodeAt(i);}var json=new TextDecoder('utf-8').decode(bytes);window.dispatchEvent(new CustomEvent('" + eventName + "',{detail:json}));}catch(e){}})();";
+    }
+
     public void syncPendingBankNotifications() {
         try {
-            SharedPreferences prefs = getSharedPreferences(BankNotificationListener.PREFS_NAME, Context.MODE_PRIVATE);
+            String pending;
+            String dismissed;
+            synchronized (BankNotificationListener.PREFS_LOCK) {
+                SharedPreferences prefs = getSharedPreferences(BankNotificationListener.PREFS_NAME, Context.MODE_PRIVATE);
+                pending = prefs.getString(BankNotificationListener.KEY_PENDING, "[]");
+                dismissed = prefs.getString(BankNotificationListener.KEY_DISMISSED, "[]");
+            }
 
-            // 1. Sincroniza notificações pendentes capturadas
-            String pending = prefs.getString(BankNotificationListener.KEY_PENDING, "[]");
+            // 1. Sincroniza notificações pendentes (só remove quando o JS confirmar via ackPendingNotifications)
             if (!"[]".equals(pending) && !pending.isEmpty()) {
                 if (getBridge() != null && getBridge().getWebView() != null) {
                     WebView webView = getBridge().getWebView();
-                    String base64 = android.util.Base64.encodeToString(
-                        pending.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        android.util.Base64.NO_WRAP
-                    );
-                    String js = "window.dispatchEvent(new CustomEvent('homemoney_android_notifications', { detail: decodeURIComponent(escape(atob('" + base64 + "'))) }));";
+                    String js = buildBase64DispatchJs("homemoney_android_notifications", pending);
                     webView.post(() -> webView.evaluateJavascript(js, null));
-
-                    prefs.edit().putString(BankNotificationListener.KEY_PENDING, "[]").apply();
                 }
             }
 
-            // 2. Sincroniza notificações dispensadas via ação na bandeja
-            String dismissed = prefs.getString(BankNotificationListener.KEY_DISMISSED, "[]");
+            // 2. Sincroniza notificações dispensadas (só remove quando o JS confirmar via ackDismissedNotifications)
             if (!"[]".equals(dismissed) && !dismissed.isEmpty()) {
                 if (getBridge() != null && getBridge().getWebView() != null) {
                     WebView webView = getBridge().getWebView();
-                    String base64Dismissed = android.util.Base64.encodeToString(
-                        dismissed.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        android.util.Base64.NO_WRAP
-                    );
-                    String jsDismissed = "window.dispatchEvent(new CustomEvent('homemoney_android_dismissed_notifications', { detail: decodeURIComponent(escape(atob('" + base64Dismissed + "'))) }));";
+                    String jsDismissed = buildBase64DispatchJs("homemoney_android_dismissed_notifications", dismissed);
                     webView.post(() -> webView.evaluateJavascript(jsDismissed, null));
-
-                    prefs.edit().putString(BankNotificationListener.KEY_DISMISSED, "[]").apply();
                 }
             }
 
@@ -210,7 +219,8 @@ public class MainActivity extends BridgeActivity {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 WebView webView = getBridge().getWebView();
                 String idArg = pendingTransferRecognitionId != null ? pendingTransferRecognitionId : "";
-                String js = "window.dispatchEvent(new CustomEvent('homemoney_open_transfer', { detail: { id: '" + idArg + "' } }));";
+                String quotedId = JSONObject.quote(idArg);
+                String js = "window.dispatchEvent(new CustomEvent('homemoney_open_transfer', { detail: { id: " + quotedId + " } }));";
                 webView.post(() -> webView.evaluateJavascript(js, null));
                 webView.postDelayed(() -> webView.evaluateJavascript(js, null), 400);
             }
@@ -222,7 +232,8 @@ public class MainActivity extends BridgeActivity {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 WebView webView = getBridge().getWebView();
                 String idArg = pendingReconciliationId != null ? pendingReconciliationId : "";
-                String js = "window.dispatchEvent(new CustomEvent('homemoney_open_reconciliation', { detail: { id: '" + idArg + "' } }));";
+                String quotedId = JSONObject.quote(idArg);
+                String js = "window.dispatchEvent(new CustomEvent('homemoney_open_reconciliation', { detail: { id: " + quotedId + " } }));";
                 webView.post(() -> webView.evaluateJavascript(js, null));
                 webView.postDelayed(() -> webView.evaluateJavascript(js, null), 400);
             }
@@ -299,13 +310,49 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String getPendingNotificationsJson() {
             try {
-                SharedPreferences prefs = context.getSharedPreferences(BankNotificationListener.PREFS_NAME, Context.MODE_PRIVATE);
-                String pending = prefs.getString(BankNotificationListener.KEY_PENDING, "[]");
-                prefs.edit().putString(BankNotificationListener.KEY_PENDING, "[]").apply();
-                return pending;
+                synchronized (BankNotificationListener.PREFS_LOCK) {
+                    SharedPreferences prefs = context.getSharedPreferences(BankNotificationListener.PREFS_NAME, Context.MODE_PRIVATE);
+                    return prefs.getString(BankNotificationListener.KEY_PENDING, "[]");
+                }
             } catch (Exception e) {
                 return "[]";
             }
+        }
+
+        private void removeIdsFromPrefsQueue(String key, String idsJson) {
+            if (idsJson == null || idsJson.isEmpty()) return;
+            try {
+                JSONArray ackIds = new JSONArray(idsJson);
+                Set<String> idSet = new HashSet<>();
+                for (int i = 0; i < ackIds.length(); i++) {
+                    String id = ackIds.optString(i, "");
+                    if (!id.isEmpty()) idSet.add(id);
+                }
+                if (idSet.isEmpty()) return;
+
+                synchronized (BankNotificationListener.PREFS_LOCK) {
+                    SharedPreferences prefs = context.getSharedPreferences(BankNotificationListener.PREFS_NAME, Context.MODE_PRIVATE);
+                    JSONArray current = new JSONArray(prefs.getString(key, "[]"));
+                    JSONArray remaining = new JSONArray();
+                    for (int i = 0; i < current.length(); i++) {
+                        JSONObject obj = current.optJSONObject(i);
+                        if (obj != null && !idSet.contains(obj.optString("id", ""))) {
+                            remaining.put(obj);
+                        }
+                    }
+                    prefs.edit().putString(key, remaining.toString()).apply();
+                }
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void ackPendingNotifications(String idsJson) {
+            removeIdsFromPrefsQueue(BankNotificationListener.KEY_PENDING, idsJson);
+        }
+
+        @JavascriptInterface
+        public void ackDismissedNotifications(String idsJson) {
+            removeIdsFromPrefsQueue(BankNotificationListener.KEY_DISMISSED, idsJson);
         }
 
         @JavascriptInterface
@@ -392,9 +439,12 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
 
+                String safeNotifId = notifId != null && !notifId.isEmpty() ? notifId : String.valueOf(System.currentTimeMillis());
+                int notifIntId = safeNotifId.hashCode() & 0x7fffffff;
+
                 Intent openIntent = new Intent(context, MainActivity.class);
                 openIntent.setAction("OPEN_TRANSFER_RECOGNITION");
-                openIntent.putExtra("transfer_id", notifId);
+                openIntent.putExtra("transfer_id", safeNotifId);
                 openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 
                 int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
@@ -403,7 +453,7 @@ public class MainActivity extends BridgeActivity {
                 }
                 android.app.PendingIntent openPendingIntent = android.app.PendingIntent.getActivity(
                     context,
-                    Math.abs(notifId.hashCode()),
+                    notifIntId,
                     openIntent,
                     flags
                 );
@@ -421,7 +471,7 @@ public class MainActivity extends BridgeActivity {
                     .setContentIntent(openPendingIntent);
 
                 if (manager != null) {
-                    manager.notify(Math.abs(notifId.hashCode()), builder.build());
+                    manager.notify(notifIntId, builder.build());
                 }
             } catch (Exception e) {
                 android.util.Log.e("MainActivity", "Erro ao postar notificação de transferência", e);

@@ -33,6 +33,8 @@ public class BankNotificationListener extends NotificationListenerService {
     public static final String KEY_DISMISSED = "dismissed_notifications";
     public static final String KEY_NOTIFIED_HASHES = "notified_hashes";
     public static final String CHANNEL_ID = "homemoney_bank_suggestions";
+    public static final Object PREFS_LOCK = new Object();
+    private static final int MAX_QUEUE_SIZE = 100;
 
     public static volatile BankNotificationListener instance;
 
@@ -76,8 +78,10 @@ public class BankNotificationListener extends NotificationListenerService {
         "oferta\\s+exclusiva|desconto\\s+exclusivo|cupom|indique\\s+e\\s+ganhe|indique\\s+um\\s+amigo|" +
         "pesquisa\\s+de\\s+satisfa[cç][aã]o|avalie\\s+nosso\\s+app|" +
         
-        // Agendamento futuro (não executado ainda)
-        "pix\\s+agendado|transfer[eê]ncia\\s+agendada|pagamento\\s+agendado|agendado\\s+com\\s+sucesso" +
+        // Agendamento futuro (não executado ainda) e transações recusadas/canceladas/sem saldo
+        "pix\\s+agendado|transfer[eê]ncia\\s+agendada|pagamento\\s+agendado|agendado\\s+com\\s+sucesso|" +
+        "negad[ao]|recusad[ao]|n[aã]o\\s+aprovad[ao]|cancelad[ao]|bloquead[ao]|" +
+        "sem\\s+saldo|saldo\\s+insuficiente|limite\\s+insuficiente|n[aã]o\\s+autorizad[ao]|falhou|n[aã]o\\s+foi\\s+poss[ií]vel" +
         ")\\b"
     );
 
@@ -104,6 +108,9 @@ public class BankNotificationListener extends NotificationListenerService {
         "pagamento\\s+(?:de\\s+boleto|efetuado|confirmado|realizado)|boleto\\s+pago|" +
         "pagamento\\s+d[ea]\\s+fatura\\s+(?:efetuado|confirmado|recebido|realizado)|" +
         
+        // Estorno / Reembolso
+        "estorn[ao]\\w*|devolv[ei]\\w*|devolu[cç][aã]o|reembolso|" +
+
         // Saque
         "saque\\s+(?:realizado|efetuado|de\\s+R\\$)" +
         ")"
@@ -262,10 +269,6 @@ public class BankNotificationListener extends NotificationListenerService {
         }
     }
 
-    public void scanActiveNotifications() {
-        scanActiveNotifications(false);
-    }
-
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         processNotification(sbn, true);
@@ -273,6 +276,13 @@ public class BankNotificationListener extends NotificationListenerService {
 
     private void processNotification(StatusBarNotification sbn, boolean postSystemNotification) {
         if (sbn == null || sbn.getNotification() == null) return;
+
+        // Ignora resumos de grupo e notificações contínuas (evita duplicatas de bandeja)
+        int notifFlags = sbn.getNotification().flags;
+        if ((notifFlags & Notification.FLAG_GROUP_SUMMARY) != 0 ||
+            (notifFlags & Notification.FLAG_ONGOING_EVENT) != 0) {
+            return;
+        }
 
         String packageName = sbn.getPackageName();
         if (packageName == null || packageName.equals(getPackageName())) return;
@@ -351,50 +361,87 @@ public class BankNotificationListener extends NotificationListenerService {
 
             SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault());
             SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
-            Date now = new Date();
+            long postTimeMs = sbn.getPostTime() > 0 ? sbn.getPostTime() : System.currentTimeMillis();
+            Date eventDate = new Date(postTimeMs);
 
-            String notifId = "android_" + sbn.getId() + "_" + sbn.getPostTime();
+            String notifId = "android_" + sbn.getId() + "_" + postTimeMs;
             JSONObject notifObj = new JSONObject();
             notifObj.put("id", notifId);
             notifObj.put("bank", matchedBank);
             notifObj.put("title", title);
             notifObj.put("text", text);
-            notifObj.put("date", dateFormat.format(now));
-            notifObj.put("time", timeFormat.format(now));
+            notifObj.put("date", dateFormat.format(eventDate));
+            notifObj.put("time", timeFormat.format(eventDate));
             notifObj.put("package", packageName);
-            notifObj.put("postTime", sbn.getPostTime());
+            notifObj.put("postTime", postTimeMs);
 
-            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            boolean persistedNew = false;
+            boolean shouldPostSystemBanner = false;
 
-            // Identificador único do evento de notificação baseado no ID do Android e timestamp da postagem
-            String uniqueEventKey = sbn.getId() + "_" + sbn.getPostTime();
-            String notifiedJson = prefs.getString(KEY_NOTIFIED_HASHES, "[]");
-            JSONArray notifiedArray = new JSONArray(notifiedJson);
-            boolean alreadyNotified = false;
-            for (int i = 0; i < notifiedArray.length(); i++) {
-                if (uniqueEventKey.equals(notifiedArray.optString(i))) {
-                    alreadyNotified = true;
-                    break;
+            synchronized (PREFS_LOCK) {
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+
+                // Identificador único do evento de notificação baseado no ID do Android e timestamp da postagem
+                String uniqueEventKey = sbn.getId() + "_" + postTimeMs;
+                String notifiedJson = prefs.getString(KEY_NOTIFIED_HASHES, "[]");
+                JSONArray notifiedArray = new JSONArray(notifiedJson);
+                boolean alreadyNotified = false;
+                for (int i = 0; i < notifiedArray.length(); i++) {
+                    if (uniqueEventKey.equals(notifiedArray.optString(i))) {
+                        alreadyNotified = true;
+                        break;
+                    }
+                }
+
+                // Armazena no SharedPreferences se ainda não estiver na fila pendente
+                String existingJson = prefs.getString(KEY_PENDING, "[]");
+                JSONArray array = new JSONArray(existingJson);
+                boolean duplicate = false;
+                for (int i = 0; i < array.length(); i++) {
+                    JSONObject obj = array.getJSONObject(i);
+                    if (notifId.equals(obj.optString("id")) ||
+                        (text.equals(obj.optString("text")) && matchedBank.equals(obj.optString("bank")))) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+
+                SharedPreferences.Editor editor = prefs.edit();
+
+                if (!duplicate) {
+                    array.put(notifObj);
+                    if (array.length() > MAX_QUEUE_SIZE) {
+                        JSONArray trimmedPending = new JSONArray();
+                        for (int i = array.length() - MAX_QUEUE_SIZE; i < array.length(); i++) {
+                            trimmedPending.put(array.get(i));
+                        }
+                        array = trimmedPending;
+                    }
+                    editor.putString(KEY_PENDING, array.toString());
+                    persistedNew = true;
+                    Log.d(TAG, "Notificação persistida no SharedPreferences com sucesso!");
+                }
+
+                // Dispara notificação nativa com banner apenas para novos eventos de notificação recebidos
+                if (postSystemNotification && !alreadyNotified) {
+                    notifiedArray.put(uniqueEventKey);
+                    if (notifiedArray.length() > 200) {
+                        JSONArray trimmed = new JSONArray();
+                        for (int i = notifiedArray.length() - 100; i < notifiedArray.length(); i++) {
+                            trimmed.put(notifiedArray.get(i));
+                        }
+                        notifiedArray = trimmed;
+                    }
+                    editor.putString(KEY_NOTIFIED_HASHES, notifiedArray.toString());
+                    shouldPostSystemBanner = true;
+                }
+
+                if (persistedNew || shouldPostSystemBanner) {
+                    editor.apply();
                 }
             }
 
-            // Armazena no SharedPreferences se ainda não estiver na fila pendente
-            String existingJson = prefs.getString(KEY_PENDING, "[]");
-            JSONArray array = new JSONArray(existingJson);
-            boolean duplicate = false;
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject obj = array.getJSONObject(i);
-                if (notifId.equals(obj.optString("id"))) {
-                    duplicate = true;
-                    break;
-                }
-            }
-
-            if (!duplicate) {
-                array.put(notifObj);
-                prefs.edit().putString(KEY_PENDING, array.toString()).apply();
-                Log.d(TAG, "Notificação persistida no SharedPreferences com sucesso!");
-
+            if (persistedNew) {
                 // Notifica MainActivity caso o app esteja aberto em primeiro plano
                 try {
                     Intent broadcast = new Intent("com.homemoney.app.NOTIFICATION_RECEIVED");
@@ -403,18 +450,7 @@ public class BankNotificationListener extends NotificationListenerService {
                 } catch (Exception ignored) {}
             }
 
-            // Dispara notificação nativa com banner apenas para novos eventos de notificação recebidos
-            if (postSystemNotification && !alreadyNotified) {
-                notifiedArray.put(uniqueEventKey);
-                if (notifiedArray.length() > 200) {
-                    JSONArray trimmed = new JSONArray();
-                    for (int i = notifiedArray.length() - 100; i < notifiedArray.length(); i++) {
-                        trimmed.put(notifiedArray.get(i));
-                    }
-                    notifiedArray = trimmed;
-                }
-                prefs.edit().putString(KEY_NOTIFIED_HASHES, notifiedArray.toString()).apply();
-
+            if (shouldPostSystemBanner) {
                 postSuggestionNotification(matchedBank, title, text, notifId);
             }
 
@@ -450,9 +486,15 @@ public class BankNotificationListener extends NotificationListenerService {
 
     private void postSuggestionNotification(String bank, String title, String text, String notifId) {
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    return;
+                }
+            }
             createNotificationChannel();
 
-            int notifIntId = Math.abs(notifId.hashCode());
+            int notifIntId = (notifId != null ? notifId.hashCode() : (int) System.currentTimeMillis()) & 0x7fffffff;
 
             // Ação 1: Registrar Agora (Abre o HomeMoney na fila/modal de conciliação)
             Intent openIntent = new Intent(this, MainActivity.class);
