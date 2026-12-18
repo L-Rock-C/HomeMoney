@@ -264,6 +264,8 @@ export const settleDebtSchema = z.object({
   amount: z.number().positive('O valor do acerto deve ser positivo'),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   description: z.string().default('Acerto de contas'),
+  direction: z.enum(['RECEIVE', 'PAY']).optional(),
+  transactionIds: z.array(z.string()).optional(),
 });
 export type SettleDebtInput = z.infer<typeof settleDebtSchema>;
 
@@ -423,4 +425,124 @@ export function getAdjacentMonthKey(monthKey: string, delta: -1 | 1): string {
     year += 1;
   }
   return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+/**
+ * Safely adds months to a UTC Date, clamping the day to the last valid day of the target month
+ * (e.g. Jan 31 + 1 month -> Feb 28/29 instead of overflowing to Mar 3).
+ */
+export function addMonthsSafe(baseDate: Date, monthsToAdd: number): Date {
+  const year = baseDate.getUTCFullYear();
+  const month = baseDate.getUTCMonth();
+  const day = baseDate.getUTCDate();
+
+  const targetMonthIndex = month + monthsToAdd;
+  const targetYear = year + Math.floor(targetMonthIndex / 12);
+  const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, normalizedMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(day, lastDayOfTargetMonth);
+
+  return new Date(
+    Date.UTC(
+      targetYear,
+      normalizedMonth,
+      clampedDay,
+      baseDate.getUTCHours(),
+      baseDate.getUTCMinutes(),
+      baseDate.getUTCSeconds(),
+      baseDate.getUTCMilliseconds()
+    )
+  );
+}
+
+/**
+ * Returns the UTC start and end Date boundaries for a "YYYY-MM" month key.
+ */
+export function getMonthUtcRange(monthKey: string): { start: Date; end: Date } | null {
+  if (!monthKey || !/^\d{4}-\d{2}$/.test(monthKey)) return null;
+  const [year, month] = monthKey.split('-').map(Number);
+  if (month < 1 || month > 12) return null;
+  return {
+    start: new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0)),
+    end: new Date(Date.UTC(year, month, 0, 23, 59, 59, 999)),
+  };
+}
+
+// ==========================================
+// Centralized Currency Utilities (BRL)
+// ==========================================
+
+/**
+ * Formats a numeric value to Brazilian Real currency string safely.
+ */
+export function formatBRL(value: number | null | undefined): string {
+  const safeVal = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  return safeVal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+/**
+ * Parses Brazilian/US formatted currency strings safely (e.g. "R$ 1.234,56", "50,00.", "-250,00").
+ */
+export function parseBRLAmount(
+  raw: string | number | null | undefined,
+  options?: { allowNegative?: boolean }
+): number {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return 0;
+    return options?.allowNegative ? raw : Math.abs(raw);
+  }
+  if (!raw || typeof raw !== 'string') return 0;
+
+  let str = raw.trim();
+  const isNegative = Boolean(options?.allowNegative) && /^-/.test(str.replace(/^R\$\s*/i, '').trim());
+
+  // Remove currency symbols/text on the left and trailing punctuation/dots/commas on the right
+  str = str.replace(/^[^\d]+/, '').replace(/[^\d]+$/, '');
+  if (!str) return 0;
+
+  const hasComma = str.includes(',');
+  const hasDot = str.includes('.');
+
+  let parsed = 0;
+
+  if (hasComma && hasDot) {
+    const lastComma = str.lastIndexOf(',');
+    const lastDot = str.lastIndexOf('.');
+    if (lastComma > lastDot) {
+      // Brazilian format: 1.234,56
+      parsed = parseFloat(str.replace(/\./g, '').replace(',', '.'));
+    } else {
+      // US format: 1,234.56
+      parsed = parseFloat(str.replace(/,/g, ''));
+    }
+  } else if (hasComma) {
+    const parts = str.split(',');
+    if (parts.length > 2) {
+      // Multiple commas: treat as thousands separators
+      parsed = parseFloat(str.replace(/,/g, ''));
+    } else if (parts[1].length === 3 && parts[0].length <= 3) {
+      // e.g. 1,200 (US thousand)
+      parsed = parseFloat(str.replace(/,/g, ''));
+    } else {
+      // Brazilian decimal: 50,00 or 1250,5
+      parsed = parseFloat(str.replace(',', '.'));
+    }
+  } else if (hasDot) {
+    const parts = str.split('.');
+    if (parts.length > 2) {
+      // Multiple dots: Brazilian thousands (1.000.000)
+      parsed = parseFloat(str.replace(/\./g, ''));
+    } else if (parts[1].length === 3) {
+      // Brazilian thousand without cents (1.200)
+      parsed = parseFloat(str.replace(/\./g, ''));
+    } else {
+      // Standard decimal (50.00 or 12.5)
+      parsed = parseFloat(str);
+    }
+  } else {
+    parsed = parseFloat(str);
+  }
+
+  if (!Number.isFinite(parsed)) return 0;
+  return isNegative ? -Math.abs(parsed) : Math.abs(parsed);
 }

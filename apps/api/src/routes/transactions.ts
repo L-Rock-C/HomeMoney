@@ -1,6 +1,11 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
-import { createTransactionSchema, updateTransactionSchema } from '@homemoney/shared';
+import {
+  addMonthsSafe,
+  createTransactionSchema,
+  getMonthUtcRange,
+  updateTransactionSchema,
+} from '@homemoney/shared';
 import { randomUUID } from 'crypto';
 import { getRequestUserId, requireAuth } from '../lib/auth.js';
 import { validateResourceOwnership } from '../lib/ownership.js';
@@ -25,10 +30,10 @@ export const transactionsRoutes: FastifyPluginAsync = async (app) => {
     const where: any = { userId };
 
     if (query.month) {
-      const [year, month] = query.month.split('-').map(Number);
-      const start = new Date(Date.UTC(year, month - 1, 1));
-      const end = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
-      where.dueDate = { gte: start, lte: end };
+      const range = getMonthUtcRange(query.month);
+      if (range) {
+        where.dueDate = { gte: range.start, lte: range.end };
+      }
     } else if (query.startDate || query.endDate) {
       where.dueDate = {};
       if (query.startDate) where.dueDate.gte = new Date(query.startDate + 'T00:00:00Z');
@@ -135,36 +140,40 @@ export const transactionsRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(201).send(transaction);
     }
 
-    // Multiple installments
+    // Multiple installments (exact cent distribution + safe month clamping + atomic transaction)
     const groupId = randomUUID();
-    const installmentAmount = Math.round((data.amount / installments) * 100) / 100;
-    const createdList = [];
+    const totalCents = Math.round(data.amount * 100);
+    const baseCents = Math.floor(totalCents / installments);
+    const remainderCents = totalCents - baseCents * installments;
 
-    for (let i = 1; i <= installments; i++) {
-      const instDueDate = new Date(baseDueDate);
-      instDueDate.setUTCMonth(instDueDate.getUTCMonth() + (i - 1));
+    const createdList = await prisma.$transaction(
+      Array.from({ length: installments }, (_, idx) => {
+        const i = idx + 1;
+        const instDueDate = addMonthsSafe(baseDueDate, idx);
+        const centsForThisInstallment = baseCents + (idx < remainderCents ? 1 : 0);
+        const instAmount = centsForThisInstallment / 100;
 
-      const inst = await prisma.transaction.create({
-        data: {
-          description: `${data.description} (${i}/${installments})`,
-          amount: installmentAmount,
-          type: data.type,
-          purchaseDate: pDate,
-          dueDate: instDueDate,
-          paid: i === 1 ? data.paid : false,
-          paymentMethod: data.paymentMethod,
-          notes: data.notes,
-          accountId: data.accountId,
-          categoryId: data.categoryId,
-          personId: data.personId || null,
-          currentInstallment: i,
-          totalInstallments: installments,
-          installmentGroupId: groupId,
-          userId,
-        },
-      });
-      createdList.push(inst);
-    }
+        return prisma.transaction.create({
+          data: {
+            description: `${data.description} (${i}/${installments})`,
+            amount: instAmount,
+            type: data.type,
+            purchaseDate: pDate,
+            dueDate: instDueDate,
+            paid: i === 1 ? data.paid : false,
+            paymentMethod: data.paymentMethod,
+            notes: data.notes,
+            accountId: data.accountId,
+            categoryId: data.categoryId,
+            personId: data.personId || null,
+            currentInstallment: i,
+            totalInstallments: installments,
+            installmentGroupId: groupId,
+            userId,
+          },
+        });
+      })
+    );
 
     return reply.status(201).send({
       message: `${installments} parcelas criadas com sucesso`,
@@ -337,10 +346,10 @@ export const transactionsRoutes: FastifyPluginAsync = async (app) => {
       return where;
     }
     if (body.month) {
-      const [year, month] = body.month.split('-').map(Number);
-      const start = new Date(Date.UTC(year, month - 1, 1));
-      const end = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
-      where.dueDate = { gte: start, lte: end };
+      const range = getMonthUtcRange(body.month);
+      if (range) {
+        where.dueDate = { gte: range.start, lte: range.end };
+      }
     } else if (body.startDate || body.endDate) {
       where.dueDate = {};
       if (body.startDate) where.dueDate.gte = new Date(queryDateToISO(body.startDate, '00:00:00Z'));

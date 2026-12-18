@@ -1,5 +1,6 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
+import { getMonthUtcRange } from '@homemoney/shared';
 import { getRequestUserId, requireAuth } from '../lib/auth.js';
 
 export const reportsRoutes: FastifyPluginAsync = async (app) => {
@@ -8,10 +9,18 @@ export const reportsRoutes: FastifyPluginAsync = async (app) => {
   // Monthly Balance (Balanço Mensal)
   app.get('/monthly', async (request) => {
     const userId = await getRequestUserId(request);
-    const transactions = await prisma.transaction.findMany({
-      where: { userId },
-      orderBy: { dueDate: 'asc' },
-    });
+    const [transactions, accountsAggregate] = await Promise.all([
+      prisma.transaction.findMany({
+        where: { userId },
+        orderBy: { dueDate: 'asc' },
+      }),
+      prisma.account.aggregate({
+        where: { userId },
+        _sum: { initialBalance: true },
+      }),
+    ]);
+
+    const initialBalanceTotal = accountsAggregate._sum.initialBalance || 0;
 
     const monthMap = new Map<string, { income: number; expense: number; pendingExpense: number; pendingIncome: number }>();
 
@@ -40,7 +49,7 @@ export const reportsRoutes: FastifyPluginAsync = async (app) => {
     const lastMonth = recordedMonths[recordedMonths.length - 1];
 
     const now = new Date();
-    const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const currentMonthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 
     // Garante que o intervalo abrange da primeira transação até a última, incluindo o mês corrente
     const startMonth = firstMonth < currentMonthKey ? firstMonth : currentMonthKey;
@@ -61,7 +70,7 @@ export const reportsRoutes: FastifyPluginAsync = async (app) => {
       }
     }
 
-    let accumulatedBalance = 0;
+    let accumulatedBalance = initialBalanceTotal;
 
     const result = continuousMonths.map((m) => {
       const data = monthMap.get(m) || { income: 0, expense: 0, pendingExpense: 0, pendingIncome: 0 };
@@ -89,10 +98,10 @@ export const reportsRoutes: FastifyPluginAsync = async (app) => {
     const where: any = { userId, type: { in: ['EXPENSE', 'REIMBURSEMENT'] } };
 
     if (query.month) {
-      const [year, month] = query.month.split('-').map(Number);
-      const start = new Date(Date.UTC(year, month - 1, 1));
-      const end = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
-      where.dueDate = { gte: start, lte: end };
+      const range = getMonthUtcRange(query.month);
+      if (range) {
+        where.dueDate = { gte: range.start, lte: range.end };
+      }
     }
 
     const transactions = await prisma.transaction.findMany({

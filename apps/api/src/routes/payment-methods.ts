@@ -2,6 +2,7 @@ import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import { createPaymentMethodSchema, updatePaymentMethodSchema } from '@homemoney/shared';
 import { getRequestUserId, requireAuth } from '../lib/auth.js';
+import { seedDefaultPaymentMethods } from '../lib/default-seed.js';
 
 export const paymentMethodsRoutes: FastifyPluginAsync = async (app) => {
   app.addHook('preHandler', requireAuth);
@@ -20,12 +21,12 @@ export const paymentMethodsRoutes: FastifyPluginAsync = async (app) => {
       orderBy: { name: 'asc' },
     });
 
-    if (methods.length === 0) {
-      const defaults = ['Crédito', 'Débito', 'Pix', 'Dinheiro'];
-      for (const name of defaults) {
-        await prisma.paymentMethod.create({ data: { name, userId } });
+    if (methods.length === 0 && includeArchived !== 'true') {
+      const totalMethods = await prisma.paymentMethod.count({ where: { userId } });
+      if (totalMethods === 0) {
+        await seedDefaultPaymentMethods(userId);
+        methods = await prisma.paymentMethod.findMany({ where, orderBy: { name: 'asc' } });
       }
-      methods = await prisma.paymentMethod.findMany({ where, orderBy: { name: 'asc' } });
     }
 
     return methods;

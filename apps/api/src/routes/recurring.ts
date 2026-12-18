@@ -2,6 +2,7 @@ import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import {
   createRecurringTransactionSchema,
+  getMonthUtcRange,
   updateRecurringTransactionSchema,
 } from '@homemoney/shared';
 import { getRequestUserId, requireAuth } from '../lib/auth.js';
@@ -38,10 +39,18 @@ export const recurringRoutes: FastifyPluginAsync = async (app) => {
     for (const item of items) {
       if (item.status === 'ACTIVE') {
         activeCount++;
+        // Normalize amount to monthly equivalent so YEARLY/WEEKLY items don't distort monthly projections
+        const monthlyAmount =
+          item.frequency === 'YEARLY'
+            ? item.amount / 12
+            : item.frequency === 'WEEKLY'
+              ? (item.amount * 52) / 12
+              : item.amount;
+
         if (item.type === 'INCOME') {
-          totalFixedIncomes += item.amount;
+          totalFixedIncomes += monthlyAmount;
         } else {
-          totalFixedExpenses += item.amount;
+          totalFixedExpenses += monthlyAmount;
           // Subscrições / Assinaturas: se a categoria tiver nome relacionado ou se for do tipo despesa
           const catName = item.category?.name?.toLowerCase() || '';
           if (
@@ -51,7 +60,7 @@ export const recurringRoutes: FastifyPluginAsync = async (app) => {
             catName.includes('software') ||
             catName.includes('lazer')
           ) {
-            totalSubscriptions += item.amount;
+            totalSubscriptions += monthlyAmount;
           }
         }
       } else if (item.status === 'PAUSED') {
@@ -224,13 +233,15 @@ export const recurringRoutes: FastifyPluginAsync = async (app) => {
     const userId = await getRequestUserId(request);
     const { month } = request.body as { month: string };
 
-    if (!month || !/^\d{4}-\d{2}$/.test(month)) {
+    const monthRange = getMonthUtcRange(month);
+    if (!monthRange) {
       return reply.status(400).send({ error: 'Mês no formato YYYY-MM é obrigatório' });
     }
 
     const [yearNum, monthNum] = month.split('-').map(Number);
-    // Número de dias no mês selecionado
-    const daysInMonth = new Date(yearNum, monthNum, 0).getDate();
+    // Número de dias no mês selecionado (UTC-safe)
+    const daysInMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+    const { start: monthStart, end: monthEnd } = monthRange;
 
     // Busca todas as recorrências ativas do usuário
     const recurrings = await prisma.recurringTransaction.findMany({
@@ -240,9 +251,6 @@ export const recurringRoutes: FastifyPluginAsync = async (app) => {
         autoGenerate: true,
       },
     });
-
-    const monthStart = new Date(Date.UTC(yearNum, monthNum - 1, 1));
-    const monthEnd = new Date(Date.UTC(yearNum, monthNum, 0, 23, 59, 59, 999));
 
     // Busca transações já geradas neste mês para evitar duplicação
     const existingTransactions = await prisma.transaction.findMany({
@@ -254,48 +262,95 @@ export const recurringRoutes: FastifyPluginAsync = async (app) => {
           lte: monthEnd,
         },
       },
-      select: { recurringId: true },
+      select: { recurringId: true, dueDate: true },
     });
 
-    const existingSet = new Set(existingTransactions.map((t) => t.recurringId));
+    const existingRecurringSet = new Set(existingTransactions.map((t) => t.recurringId));
+    const existingDateKeys = new Set(
+      existingTransactions.map((t) => `${t.recurringId}:${t.dueDate.toISOString().slice(0, 10)}`)
+    );
     const createdTransactions = [];
     let skipped = 0;
 
     for (const rec of recurrings) {
-      if (existingSet.has(rec.id)) {
+      // Respeita janela startDate / endDate da recorrência
+      if (rec.startDate && monthEnd < rec.startDate) {
+        skipped++;
+        continue;
+      }
+      if (rec.endDate && monthStart > rec.endDate) {
         skipped++;
         continue;
       }
 
-      // Clampa o dia caso o mês não tenha 31 dias (ex: dia 31 em fevereiro vira dia 28/29)
-      const day = Math.min(Math.max(1, rec.recurrenceDay), daysInMonth);
-      const dayStr = String(day).padStart(2, '0');
-      const dateStr = `${month}-${dayStr}`;
-      const targetDate = new Date(`${dateStr}T12:00:00Z`);
+      // Determina as datas-alvo conforme a frequência
+      const targetDates: Date[] = [];
+      if (rec.frequency === 'YEARLY') {
+        const expectedMonth = rec.startDate ? rec.startDate.getUTCMonth() + 1 : 1;
+        if (monthNum !== expectedMonth) {
+          skipped++;
+          continue;
+        }
+        if (existingRecurringSet.has(rec.id)) {
+          skipped++;
+          continue;
+        }
+        const day = Math.min(Math.max(1, rec.recurrenceDay), daysInMonth);
+        targetDates.push(new Date(Date.UTC(yearNum, monthNum - 1, day, 12, 0, 0)));
+      } else if (rec.frequency === 'WEEKLY') {
+        // Gera ocorrências semanais (a cada 7 dias dentro do mês, a partir do dia âncora 1..7)
+        const anchorDay = ((Math.max(1, rec.recurrenceDay) - 1) % 7) + 1;
+        for (let d = anchorDay; d <= daysInMonth; d += 7) {
+          const candidate = new Date(Date.UTC(yearNum, monthNum - 1, d, 12, 0, 0));
+          if (rec.startDate && candidate < rec.startDate) continue;
+          if (rec.endDate && candidate > rec.endDate) continue;
+          const dateKey = `${rec.id}:${candidate.toISOString().slice(0, 10)}`;
+          if (existingDateKeys.has(dateKey)) {
+            skipped++;
+            continue;
+          }
+          targetDates.push(candidate);
+        }
+      } else {
+        // MONTHLY (padrão)
+        if (existingRecurringSet.has(rec.id)) {
+          skipped++;
+          continue;
+        }
+        const day = Math.min(Math.max(1, rec.recurrenceDay), daysInMonth);
+        const candidate = new Date(Date.UTC(yearNum, monthNum - 1, day, 12, 0, 0));
+        if (rec.endDate && candidate > rec.endDate) {
+          skipped++;
+          continue;
+        }
+        targetDates.push(candidate);
+      }
 
-      const t = await prisma.transaction.create({
-        data: {
-          description: rec.description,
-          amount: rec.amount,
-          type: rec.type,
-          purchaseDate: targetDate,
-          dueDate: targetDate,
-          paid: false,
-          paymentMethod: rec.paymentMethod,
-          notes: rec.notes ? `[Recorrência] ${rec.notes}` : '[Recorrência Automática]',
-          accountId: rec.accountId,
-          categoryId: rec.categoryId,
-          totalInstallments: 1,
-          recurringId: rec.id,
-          userId,
-        },
-        include: {
-          account: true,
-          category: true,
-        },
-      });
+      for (const targetDate of targetDates) {
+        const t = await prisma.transaction.create({
+          data: {
+            description: rec.description,
+            amount: rec.amount,
+            type: rec.type,
+            purchaseDate: targetDate,
+            dueDate: targetDate,
+            paid: false,
+            paymentMethod: rec.paymentMethod,
+            notes: rec.notes ? `[Recorrência] ${rec.notes}` : '[Recorrência Automática]',
+            accountId: rec.accountId,
+            categoryId: rec.categoryId,
+            totalInstallments: 1,
+            recurringId: rec.id,
+            userId,
+          },
+          include: {
+            account: true,
+            category: true,
+          },
+        });
 
-      createdTransactions.push(t);
+        createdTransactions.push(t);
+      }
     }
 
     return reply.status(200).send({

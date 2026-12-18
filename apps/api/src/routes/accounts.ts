@@ -158,18 +158,19 @@ export const accountsRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(404).send({ error: 'Carteira não encontrada' });
     }
 
-    const transactionCount = await prisma.transaction.count({
-      where: { accountId: id, userId },
-    });
+    const [transactionCount, recurringCount] = await Promise.all([
+      prisma.transaction.count({ where: { accountId: id, userId } }),
+      prisma.recurringTransaction.count({ where: { accountId: id, userId } }),
+    ]);
 
-    if (transactionCount > 0) {
+    if (transactionCount > 0 || recurringCount > 0) {
       await prisma.account.update({
         where: { id },
         data: { isArchived: true },
       });
       return reply.send({
         archived: true,
-        message: `A carteira possui ${transactionCount} transações registradas e foi arquivada com segurança.`,
+        message: `A carteira possui ${transactionCount} transações e ${recurringCount} recorrências vinculadas e foi arquivada com segurança.`,
       });
     }
 

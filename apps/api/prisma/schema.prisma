@@ -47,6 +47,8 @@ model Account {
 
   transactions          Transaction[]
   recurringTransactions RecurringTransaction[]
+
+  @@index([userId, isArchived])
 }
 
 model Category {
@@ -64,6 +66,8 @@ model Category {
 
   transactions          Transaction[]
   recurringTransactions RecurringTransaction[]
+
+  @@index([userId, isArchived])
 }
 
 model ContactInvite {
@@ -77,6 +81,10 @@ model ContactInvite {
   personId      String?  // The sender's Person record representing this contact
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+
+  @@index([receiverId, status])
+  @@index([receiverEmail, status])
+  @@index([senderId])
 }
 
 model Person {
@@ -96,6 +104,9 @@ model Person {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   transactions Transaction[]
+
+  @@index([userId, isArchived])
+  @@index([linkedUserId])
 }
 
 model PaymentMethod {
@@ -108,6 +119,8 @@ model PaymentMethod {
 
   userId     String?
   user       User?    @relation("UserPaymentMethods", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isArchived])
 }
 
 model Transaction {
@@ -146,6 +159,12 @@ model Transaction {
 
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
+
+  @@index([userId, dueDate])
+  @@index([userId, accountId, paid])
+  @@index([userId, personId, paid])
+  @@index([installmentGroupId])
+  @@index([recurringId])
 }
 
 model RecurringTransaction {
@@ -177,6 +196,8 @@ model RecurringTransaction {
 
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
+
+  @@index([userId, status])
 }
 
 model TransferNotification {
@@ -198,4 +219,7 @@ model TransferNotification {
 
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+
+  @@index([receiverId, status])
+  @@index([senderId])
 }

@@ -121,19 +121,20 @@ export const categoriesRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(404).send({ error: 'Categoria não encontrada' });
     }
 
-    const transactionCount = await prisma.transaction.count({
-      where: { categoryId: id, userId },
-    });
+    const [transactionCount, recurringCount] = await Promise.all([
+      prisma.transaction.count({ where: { categoryId: id, userId } }),
+      prisma.recurringTransaction.count({ where: { categoryId: id, userId } }),
+    ]);
 
-    if (transactionCount > 0) {
-      // Soft-delete to protect historical financial records
+    if (transactionCount > 0 || recurringCount > 0) {
+      // Soft-delete to protect historical financial records and active recurrences
       await prisma.category.update({
         where: { id },
         data: { isArchived: true },
       });
       return reply.send({
         archived: true,
-        message: `A categoria possui ${transactionCount} transações no histórico e foi arquivada com segurança.`,
+        message: `A categoria possui ${transactionCount} transações e ${recurringCount} recorrências vinculadas e foi arquivada com segurança.`,
       });
     }
 

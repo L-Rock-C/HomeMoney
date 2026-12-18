@@ -236,65 +236,89 @@ export const peopleRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(400).send({ error: parseResult.error.format() });
     }
 
-    const { accountId, amount, date, description } = parseResult.data;
+    const { accountId, amount, date, description, direction, transactionIds } = parseResult.data;
     const ownershipError = await validateResourceOwnership({ userId, accountId });
     if (ownershipError) {
       return reply.status(403).send({ error: ownershipError });
     }
 
-    const body = request.body as any;
-    const specificTransactionIds: string[] = Array.isArray(body?.transactionIds) ? body.transactionIds : [];
+    const specificTransactionIds: string[] = Array.isArray(transactionIds) ? transactionIds : [];
 
-    let settlementCategory = await prisma.category.findFirst({
-      where: { name: 'Acerto de Contas', userId },
-    });
-    if (!settlementCategory) {
-      settlementCategory = await prisma.category.create({
-        data: { name: 'Acerto de Contas', isIncome: true, color: '#10B981', userId },
+    // Determine settlement direction: explicit or inferred from pending items' net balance
+    const pendingFilter =
+      specificTransactionIds.length > 0
+        ? { id: { in: specificTransactionIds }, personId: id, userId, paid: false }
+        : {
+            personId: id,
+            userId,
+            paid: false,
+            type: { in: ['REIMBURSEMENT', 'EXPENSE'] },
+          };
+
+    let effectiveDirection: 'RECEIVE' | 'PAY' = direction || 'RECEIVE';
+    if (!direction) {
+      const pendingItems = await prisma.transaction.findMany({
+        where: pendingFilter,
+        select: { amount: true, type: true },
       });
+      let net = 0;
+      for (const item of pendingItems) {
+        if (item.type === 'REIMBURSEMENT') net += item.amount;
+        else if (item.type === 'EXPENSE') net -= item.amount;
+      }
+      effectiveDirection = net < 0 ? 'PAY' : 'RECEIVE';
     }
 
-    // 1. Mark corresponding pending transactions as paid!
-    if (specificTransactionIds.length > 0) {
-      await prisma.transaction.updateMany({
-        where: { id: { in: specificTransactionIds }, personId: id, userId },
+    const isPay = effectiveDirection === 'PAY';
+    const settlementTxType = isPay ? 'EXPENSE' : 'INCOME';
+
+    const transaction = await prisma.$transaction(async (tx) => {
+      let settlementCategory = await tx.category.findFirst({
+        where: { name: 'Acerto de Contas', isIncome: !isPay, userId },
+      });
+      if (!settlementCategory) {
+        settlementCategory = await tx.category.create({
+          data: {
+            name: 'Acerto de Contas',
+            isIncome: !isPay,
+            color: isPay ? '#F59E0B' : '#10B981',
+            userId,
+          },
+        });
+      }
+
+      // 1. Mark corresponding pending transactions as paid atomically
+      await tx.transaction.updateMany({
+        where: pendingFilter,
         data: { paid: true },
       });
-    } else {
-      // Mark all pending transactions for this person as paid
-      await prisma.transaction.updateMany({
-        where: {
+
+      // 2. Create the inflow (RECEIVE -> INCOME) or outflow (PAY -> EXPENSE) transaction
+      const dateObj = new Date(date + 'T12:00:00Z');
+      return tx.transaction.create({
+        data: {
+          description: `${description} (${amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})`,
+          amount,
+          type: settlementTxType,
+          purchaseDate: dateObj,
+          dueDate: dateObj,
+          paid: true,
+          paymentMethod: 'Pix',
+          accountId,
+          categoryId: settlementCategory.id,
           personId: id,
+          notes: isPay
+            ? 'Acerto de contas / Pagamento realizado'
+            : 'Acerto de contas / Reembolso recebido',
           userId,
-          paid: false,
-          type: { in: ['REIMBURSEMENT', 'EXPENSE'] },
         },
-        data: { paid: true },
       });
-    }
-
-    // 2. Create the inflow transaction
-    const dateObj = new Date(date + 'T12:00:00Z');
-    const transaction = await prisma.transaction.create({
-      data: {
-        description: `${description} (${amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})`,
-        amount,
-        type: 'INCOME',
-        purchaseDate: dateObj,
-        dueDate: dateObj,
-        paid: true,
-        paymentMethod: 'Pix',
-        accountId,
-        categoryId: settlementCategory.id,
-        personId: id,
-        notes: 'Acerto de contas / Reembolso recebido',
-        userId,
-      },
     });
 
     // Se o contato for vinculado a outro usuário, cria notificação de acerto/reembolso para reconhecimento
     if (currentPerson.linkedUserId && currentPerson.linkedUserId !== userId) {
       try {
+        const dateObj = new Date(date + 'T12:00:00Z');
         await prisma.transferNotification.create({
           data: {
             senderId: userId,
@@ -302,7 +326,9 @@ export const peopleRoutes: FastifyPluginAsync = async (app) => {
             transactionId: transaction.id,
             description: `Acerto / Reembolso: ${description}`,
             amount,
-            type: 'SETTLEMENT',
+            // If sender paid (EXPENSE), receiver receives money (EXPENSE notif -> defaults to INCOME on receiver).
+            // If sender received (INCOME), receiver paid money (SETTLEMENT notif -> defaults to EXPENSE on receiver).
+            type: isPay ? 'EXPENSE' : 'SETTLEMENT',
             date: dateObj,
             paymentMethod: 'Pix',
             notes: `Acerto de contas no valor de ${amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`,
@@ -314,7 +340,11 @@ export const peopleRoutes: FastifyPluginAsync = async (app) => {
       }
     }
 
-    return reply.status(201).send({ message: 'Acerto registrado e itens quitados com sucesso!', transaction });
+    return reply.status(201).send({
+      message: 'Acerto registrado e itens quitados com sucesso!',
+      direction: effectiveDirection,
+      transaction,
+    });
   });
 
   // Link person to a real User account by email

@@ -126,9 +126,15 @@ export const transfersRoutes: FastifyPluginAsync = async (app) => {
     if (action === 'ACCEPT' && accountId) {
       try {
         const { targetType } = (request.body as any) || {};
-        const finalType = targetType === 'INCOME' || targetType === 'EXPENSE'
-          ? targetType
-          : (notification.type === 'INCOME' || notification.type === 'SETTLEMENT' || notification.type === 'EXPENSE' ? 'INCOME' : 'EXPENSE');
+        // Default receiver type:
+        // - EXPENSE / TRANSFER from sender (sender sent money) => receiver receives INCOME
+        // - SETTLEMENT / INCOME / REIMBURSEMENT from sender => receiver paid/owes EXPENSE
+        const finalType =
+          targetType === 'INCOME' || targetType === 'EXPENSE'
+            ? targetType
+            : notification.type === 'EXPENSE' || notification.type === 'TRANSFER'
+              ? 'INCOME'
+              : 'EXPENSE';
         const isInc = finalType === 'INCOME';
 
         // Encontra ou cria categoria correspondente com isIncome adequado

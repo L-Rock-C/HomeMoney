@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../lib/prisma.js';
 import { hashPassword, verifyPassword, createToken, verifyToken } from '../lib/auth.js';
+import { seedDefaultUserData } from '../lib/default-seed.js';
 import { loginSchema, registerSchema, updateProfileSchema } from '@homemoney/shared';
 
 export const authRoutes: FastifyPluginAsync = async (app) => {
@@ -56,34 +57,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       });
 
       // Initialize default starter accounts, categories, and payment methods
-      await prisma.account.createMany({
-        data: [
-          { name: 'Carteira Principal', type: 'CHECKING', color: '#10B981', initialBalance: 0, userId: user.id },
-          { name: 'Reserva de Emergência', type: 'SAVINGS', color: '#06B6D4', initialBalance: 0, userId: user.id },
-        ],
-      });
-
-      await prisma.category.createMany({
-        data: [
-          { name: 'Alimentação', color: '#F59E0B', isIncome: false, userId: user.id },
-          { name: 'Moradia & Contas', color: '#6366F1', isIncome: false, userId: user.id },
-          { name: 'Transporte', color: '#3B82F6', isIncome: false, userId: user.id },
-          { name: 'Lazer & Entretenimento', color: '#EC4899', isIncome: false, userId: user.id },
-          { name: 'Saúde & Farmácia', color: '#EF4444', isIncome: false, userId: user.id },
-          { name: 'Salário & Renda', color: '#10B981', isIncome: true, userId: user.id },
-          { name: 'Outras Entradas', color: '#14B8A6', isIncome: true, userId: user.id },
-          { name: 'Acerto de Contas', color: '#10B981', isIncome: true, userId: user.id },
-        ],
-      });
-
-      await prisma.paymentMethod.createMany({
-        data: [
-          { name: 'Pix', userId: user.id },
-          { name: 'Cartão de Crédito', userId: user.id },
-          { name: 'Cartão de Débito', userId: user.id },
-          { name: 'Dinheiro', userId: user.id },
-        ],
-      });
+      await seedDefaultUserData(user.id);
 
       const token = createToken({
         id: user.id,
